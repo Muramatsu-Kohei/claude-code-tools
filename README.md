@@ -19,6 +19,7 @@ Claude Code の運用を補助する自作ツール群。各ツールは独立�
 | ドキュメント | 概要 |
 | --- | --- |
 | [account-separation.md](docs/account-separation.md) | 組織アカウントと個人アカウントを併用する場合の事実整理・情報が混ざる経路・ディレクトリ単位でアカウントを強制するガードの設計 |
+| [away-notification.md](docs/away-notification.md) | 長時間タスクを依頼して離席するときの完了通知(Remote Control)の使い方と、自動シャットダウン案を見送った理由 |
 
 ## ライセンス
 
