@@ -116,12 +116,20 @@ const sb = makeSandbox('hook');
     check(`forget: 2 時間前の ${status} も --force なしでは断る`, w.status === 1 && w.stderr.includes('--force') && sb.readJson(`sessions/${status}.json`) !== undefined, JSON.stringify(w));
     check(`forget --force で ${status} を消せる`, sb.cli('forget', status, '--force').status === 0 && sb.readJson(`sessions/${status}.json`) === undefined);
   }
+  // updatedAt が欠けた・数値でない記録と読めない記録は、経過時間が分からないので --force を求める
+  for (const [name, text] of [['noupdated', JSON.stringify({ status: 'busy' })], ['textupdated', JSON.stringify({ status: 'busy', updatedAt: 'x' })], ['broken', '{']]) {
+    sb.writeRaw(`sessions/${name}.json`, text);
+    const r = sb.cli('forget', name);
+    check(`forget: ${name} の記録は経過時間が分からないので --force なしでは断る`, r.status === 1 && r.stderr.includes('--force') && fs.existsSync(path.join(sb.dir, 'sessions', `${name}.json`)), JSON.stringify(r));
+    sb.cli('forget', name, '--force');
+  }
   // 取り消しは、ロックが持たれていても(待ち切れなくても)行う。発動しない側の操作なので諦めない
   sb.writeRaw('lock', 'held-by-other');
   const t0 = Date.now();
   const lockedCancel = sb.cli('cancel');
   const waited = Date.now() - t0;
   check('cancel: ロックが取れなくても予約を消す', lockedCancel.status === 0 && sb.readJson('armed.json') === undefined && lockedCancel.stdout.includes('取り消した'), JSON.stringify(lockedCancel));
+  check('cancel: ロックが取れなかったときは、間に合わなかった可能性を知らせる', lockedCancel.stdout.includes('間に合わなかった可能性'), lockedCancel.stdout);
   // ロックを取りにいっている(Stop フックの判定と並ばない)ことの確認。取りにいかなければ待たずに終わる
   check(`cancel: ロックが空くのを待ってから消す(${waited} ms)`, waited >= 900);
   check('cancel: 他人のロックは消さない', fs.existsSync(path.join(sb.dir, 'lock')));
@@ -150,6 +158,20 @@ const sb = makeSandbox('hook');
   const s = sb.hook(ev.stop('A', SIGNAL));
   check('期限切れの予約: 確認を求めず発動しない', s.stdout === '' && sb.fires() === 0);
   check('status: 期限切れを無効として表示する', sb.cli('status').stdout.includes('arm-expired'));
+  // 実行の失敗(未知の action)は判定の記録に残り、status に「発動したが実行に失敗」と出る
+  sb.reset();
+  sb.writeRaw('armed.json', JSON.stringify({ armedAt: Date.now() - 60000, expiresAt: Date.now() + 3600000, action: 'hibernate' }));
+  sb.writeRaw('sessions/A.json', JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: Date.now() - 1000, updatedAt: Date.now() - 1000 }));
+  sb.hook(ev.stop('A', SIGNAL));
+  const failedStop = sb.log().filter((e) => e.event === 'Stop').pop();
+  check('未知の action: 実行せず、判定の記録に executeError を残す', sb.fires() === 0 && failedStop && failedStop.fired === true && /hibernate/.test(failedStop.executeError), JSON.stringify(failedStop));
+  check('status: 実行に失敗した発動をそう表示する', sb.cli('status').stdout.includes('実行に失敗'));
+  // 一部が壊れた Stop の記録(reasons が配列でない)があっても、予約の表示を最後まで出す
+  sb.reset();
+  sb.writeRaw('log.jsonl', JSON.stringify({ at: 'x', event: 'Stop', reasons: 'broken' }) + '\n');
+  const armedOut = sb.cli();
+  check('壊れた Stop の記録があっても予約は終了 0 で、確認を促す文まで出す', armedOut.status === 0 && armedOut.stdout.includes('busy / waiting で載っているか'), JSON.stringify(armedOut));
+  sb.cli('cancel');
 }
 
 // --- 壊れた入力・壊れた状態ファイル ---

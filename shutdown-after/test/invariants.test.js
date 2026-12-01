@@ -99,6 +99,7 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
         const ol = oh[oh.length - 1];
         if (ol && ol.kind !== 'Stop') return false; // 作業中・上限待ち
         if (ol && !ol.bgEmpty) return false; // 背景の作業を残して止まった(予約の前でも、再開して作業が続く)
+        if (ol && ol.blocked) return false; // 確認を求められて返事を書いている最中(ターンの途中。予約し直しの前でも)
         const worked = oh.some((e) => e.at >= arm.at);
         return !worked || signaledAtEnd(oh);
       });

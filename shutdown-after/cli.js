@@ -36,12 +36,15 @@ function arm(dir, args, now) {
 }
 
 function cancel(dir) {
-  const had = withArmLock(dir, () => {
+  const { had, locked } = withArmLock(dir, (locked) => {
     const v = state.load(dir).armed !== null;
     state.removeFile(state.paths(dir).armed);
-    return v;
+    return { had: v, locked };
   });
   console.log(had ? '予約を取り消した。' : '予約はなかった。');
+  // ロックが取れなかったときは、判定中の Stop フックが予約を消費しかけているかもしれない(その場合 load は
+  // 予約なしと読み、フックはこの後に発動するか予約を戻しうる)。黙って「取り消した / なかった」で終えない
+  if (!locked) console.log('注意: 判定中のフックがあり、取り消しが間に合わなかった可能性がある。数秒後に shutdown-after status で予約と直近の判定を確かめること。');
 }
 
 // 予約の書き換えを、Stop フックの「判定 → 予約の消費」と 1 本ずつにする。並ぶと、フックが判定に使った予約と
@@ -51,7 +54,7 @@ function cancel(dir) {
 function withArmLock(dir, fn) {
   const lock = state.acquireLock(dir);
   try {
-    return fn();
+    return fn(lock !== null);
   } finally {
     state.releaseLock(lock);
   }
@@ -76,7 +79,13 @@ function status(dir, now) {
     console.log('  busy / paused / waiting / unreadable が残っている間は発動しない。異常終了したセッションなら shutdown-after forget <id> で消す');
   }
   const last = state.readLogTail(dir, 50).filter((e) => e.event === 'Stop').pop();
-  if (last) console.log(`直近の Stop の判定(${fmt(Date.parse(last.at))}): ${last.fired ? '発動(試験モードなので記録のみ)' : '発動しない'} — ${last.reasons.join(', ')}`);
+  // log.jsonl は手で直されたり一部が壊れたりしうるので、欄の形を確かめてから使う(ここで投げると、予約の直後の
+  // 表示が途中で止まり、作業中のセッションが載っているかを確かめる文が出ない)
+  if (last) {
+    const verdict = last.executeError ? `発動したが実行に失敗(${last.executeError})` : last.fired === true ? '発動(試験モードなので記録のみ)' : '発動しない';
+    const reasons = Array.isArray(last.reasons) ? last.reasons.join(', ') : '不明';
+    console.log(`直近の Stop の判定(${fmt(Date.parse(last.at))}): ${verdict} — ${reasons}`);
+  }
   console.log(`状態ファイル: ${dir}`);
 }
 
@@ -97,8 +106,10 @@ function forget(dir, id, force, now) {
   if (!force && (s.status === 'waiting' || s.status === 'paused')) {
     return fail(`セッション ${id} は ${s.status} で、背景の作業や再開を待っているかもしれない(経過時間では異常終了と区別できない)。異常終了したと確かめたら --force を付けて消す。`);
   }
-  if (!force && s.status !== 'idle' && Number.isFinite(s.updatedAt) && now - s.updatedAt < RECENT_MS) {
-    return fail(`セッション ${id} は ${ago(s.updatedAt, now)}に ${s.status} になったばかりで、まだ作業中かもしれない。異常終了したと確かめたら --force を付けて消す。`);
+  // 古いと言い切れるときだけ --force なしで消す。updatedAt が欠けた・数値でない記録(unreadable を含む)は
+  // 経過時間が分からないので --force を求める(欠けたデータを許可側に倒さない)
+  if (!force && s.status !== 'idle' && !(Number.isFinite(s.updatedAt) && now - s.updatedAt >= RECENT_MS)) {
+    return fail(`セッション ${id} は ${s.status} で、最後の更新が ${ago(s.updatedAt, now)}。まだ作業中かもしれない。異常終了したと確かめたら --force を付けて消す。`);
   }
   state.writeSession(dir, id, null);
   console.log(`セッション ${id} の記録を消した。`);

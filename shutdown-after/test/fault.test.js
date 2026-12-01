@@ -4,7 +4,8 @@
 //   - 発動すべきでない状態では発動しない
 //   - 発動すべき状態でも発動は最大 1 回(失敗の後にもう一度同じイベントが来ても)
 //   - フックは終了 0 で、Claude に渡る出力は空か正しい確認の JSON だけ
-//   - 状態ファイルは半端な中身にならない(読めるか、無いか)
+//   - 状態ファイルは半端な中身にならない(読めるか、無いか)。故障 1 つの範囲での規則で、再試行を使い切った
+//     後の直接書きは途中で切れうる(読めない記録 = 発動を止める側)。それは末尾の二重故障のテストで見る
 // を確かめる。
 const fs = require('fs');
 const path = require('path');
@@ -163,6 +164,25 @@ check(`${injected} 通りの故障で規則を破らない`, failures.length ===
     }
   }
   check(`作業中の記録を書くイベントへの ${busyInjected} 通りの故障の後も、他のセッションの合図で発動しない`, busyFailures.length === 0, busyFailures.slice(0, 10).join('\n'));
+
+  // 再試行を使い切った後の直接書き(state.writeSession の最後の手段)。故障 1 つは再試行が吸収するので、
+  // rename を再試行の回数だけ続けて失敗させて直接書きに進ませる。直接書きが成功すれば busy が書かれ、
+  // 途中で切れれば読めない記録になる。どちらでも B の合図で発動しないこと
+  const renameFails = { call: 'renameSync', nth: 1, times: 3, match: 'A.json', kind: 'throw', code: 'EPERM' };
+  sb.reset();
+  setup();
+  const direct = hookWithFault(busyEvents.UserPromptSubmit, renameFails);
+  const afterDirect = sb.readJson('sessions/A.json');
+  hookWithFault(ev.stop('B', SIGNAL), null);
+  check('rename が続けて失敗したら本体に直接書いて busy にし、B の合図で発動しない', direct.status === 0 && afterDirect && afterDirect.status === 'busy' && sb.fires() === 0, JSON.stringify({ direct, afterDirect, fires: sb.fires() }));
+  // writeFileSync は一時ファイルへの 3 回の後、4 回目が直接書き
+  sb.reset();
+  setup();
+  hookWithFault(busyEvents.UserPromptSubmit, [renameFails, { call: 'writeFileSync', nth: 4, match: 'A.json', kind: 'truncate' }]);
+  let half;
+  try { half = fs.readFileSync(path.join(sb.dir, 'sessions', 'A.json'), 'utf8'); } catch { half = undefined; }
+  hookWithFault(ev.stop('B', SIGNAL), null);
+  check('直接書きが途中で切れたら読めない記録になり、B の合図で発動しない', half !== undefined && sb.readJson('sessions/A.json') === undefined && sb.fires() === 0 && sb.log().some((e) => e.reasons && e.reasons.includes('other-unreadable:A')), JSON.stringify({ half, fires: sb.fires() }));
 }
 
 // 故障を差し込んだ結果、発動しなくなるケースがあること(注入が実際に効いている確認)。

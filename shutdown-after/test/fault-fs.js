@@ -5,7 +5,8 @@
 // 本番コードにテスト用の差し込み口は要らない。
 //
 // 指定: 環境変数 SA_FAULT = {"call": fs の関数名, "nth": n 回目, "match": 引数に含む文字列(省略可),
-//   "kind": "throw" | "kill" | "truncate" | "delay", "code": throw 時の e.code(既定 EBUSY), "ms": delay の待ち時間}
+//   "kind": "throw" | "kill" | "truncate" | "delay", "code": throw 時の e.code(既定 EBUSY), "ms": delay の待ち時間,
+//   "times": nth 回目から続けて注入する回数(既定 1)}。配列で複数を重ねられる
 //   kill     … 本来の処理を実行した直後にプロセスを終わらせる(書き込み直後の電源断・強制終了)
 //   truncate … writeFileSync の中身を半分だけ書いてから終わらせる(書き込み途中の中断)
 //   delay    … 本来の処理を実行した後に ms だけ止まる。複数のフックの読み書きを確実に重ねるためのもので、
@@ -20,13 +21,17 @@ const WRAPPED_CALLS = ['readFileSync', 'writeFileSync', 'renameSync', 'linkSync'
 const EXEMPT_CALLS = ['appendFileSync'];
 const HIT_MARK = 'SA_FAULT_HIT';
 
-if (process.env.SA_FAULT) {
-  const spec = JSON.parse(process.env.SA_FAULT);
+// 指定は配列でもよい(複数の故障を重ねる。例: rename を 3 回続けて失敗させ、その後の直接書きを途中で切る)。
+// 同じ関数への指定は重ねて包むので、それぞれが自分の数え方で数える
+function install(spec) {
   let count = 0;
   const orig = fs[spec.call];
+  const times = spec.times || 1;
   fs[spec.call] = function (...args) {
     if (spec.match !== undefined && !args.some((a) => typeof a === 'string' && a.includes(spec.match))) return orig.apply(fs, args);
-    if (++count !== spec.nth) return orig.apply(fs, args);
+    // nth 回目から times 回続けて注入する(再試行を持つ処理を、再試行ごと失敗させるため)
+    const n = ++count;
+    if (n < spec.nth || n >= spec.nth + times) return orig.apply(fs, args);
     // 注入が当たった印。テストはこれが無ければ n 回目の呼び出しが無かったとみなし、それより大きい n を打ち切る
     // (呼び出しの並びは注入の前までは決定的なので、当たらなかった n より先も当たらない)。kill で直後に
     // 終わっても失われないよう、Windows のパイプで非同期になる process.stderr ではなく writeSync で書く
@@ -45,6 +50,11 @@ if (process.env.SA_FAULT) {
     if (spec.kind === 'kill' || spec.kind === 'truncate') process.exit(137);
     return result;
   };
+}
+
+if (process.env.SA_FAULT) {
+  const parsed = JSON.parse(process.env.SA_FAULT);
+  for (const spec of Array.isArray(parsed) ? parsed : [parsed]) install(spec);
 }
 
 module.exports = { WRAPPED_CALLS, EXEMPT_CALLS, HIT_MARK };

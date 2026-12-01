@@ -96,7 +96,9 @@ const MANUAL = [
   ['state.js', '  for (let i = 0; i < WRITE_TRIES; i++) {', '  return writeJson(file, record);\n  for (let i = 0; i < WRITE_TRIES; i++) {', '自分の記録の書き込みを 1 回で諦める(前回の合図が残る)'],
   ['state.js', 'fs.linkSync(taken, armedFile)', 'fs.renameSync(taken, armedFile)', '消費しかけた予約を戻すとき新しい予約を上書きする'],
   ['cli.js', "if (!force && (s.status === 'waiting' || s.status === 'paused')) {", 'if (false) {', 'waiting / paused を経過時間だけで forget させる'],
-  ['cli.js', '  const lock = state.acquireLock(dir);\n  try {\n    return fn();', '  const lock = null;\n  try {\n    return fn();', '予約の書き換えでロックを取らない'],
+  ['cli.js', '  const lock = state.acquireLock(dir);\n  try {\n    return fn(lock !== null);', '  const lock = null;\n  try {\n    return fn(lock !== null);', '予約の書き換えでロックを取らない'],
+  ['state.js', '  fs.writeFileSync(file, JSON.stringify(record, null, 2));\n}', '}', '再試行を使い切ったら直接書かずに諦める(前回の合図が残る)'],
+  ['cli.js', '!(Number.isFinite(s.updatedAt) && now - s.updatedAt >= RECENT_MS)', '(Number.isFinite(s.updatedAt) && now - s.updatedAt < RECENT_MS)', 'updatedAt が欠けた作業中の記録を --force なしで forget させる'],
 ];
 
 function copyTree(src, dst) {

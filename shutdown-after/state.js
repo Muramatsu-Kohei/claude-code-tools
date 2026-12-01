@@ -141,7 +141,9 @@ function consumeArm(dir, expectedArmedAt) {
   }
   const v = readJson(taken);
   if (v === undefined || v === UNREADABLE || v.armedAt !== expectedArmedAt) {
-    restoreArm(taken, p.armed);
+    const lost = restoreArm(taken, p.armed);
+    // 戻せなかった予約は黙って消える(status は「予約: なし」と出すだけ)ので、理由を残す
+    if (lost) appendLog(dir, { type: 'arm-restore-failed', code: lost });
     return false;
   }
   removeFile(taken);
@@ -150,10 +152,17 @@ function consumeArm(dir, expectedArmedAt) {
 
 // 消費しかけた予約を、置き換えない形で戻す。rename で戻すと、取ってから戻すまでの間に書かれた新しい予約を
 // 古い予約で上書きする。link は戻し先があれば EEXIST で失敗するので、そのときは新しい予約を残して取ったものを
-// 捨てる。リンクを作れない(FAT など)ときも予約は消えたままで、発動しない側に倒れる
+// 捨てる。リンクを作れない(FAT・一時的な EPERM など)ときも予約は消えたままで、発動しない側に倒れる。
+// 戻り値: 予約が失われたときはその理由(e.code)、戻せた・新しい予約が残っているときは null
 function restoreArm(taken, armedFile) {
-  try { fs.linkSync(taken, armedFile); } catch { /* 新しい予約がある・リンクを作れない */ }
+  let lost = null;
+  try {
+    fs.linkSync(taken, armedFile);
+  } catch (e) {
+    if (e.code !== 'EEXIST') lost = e.code || 'unknown';
+  }
   try { fs.unlinkSync(taken); } catch { /* 残骸は .json でないので読み手に無視される */ }
+  return lost;
 }
 
 // 「状態を読む → 判定 → 書く」を全セッションで 1 本ずつにするロック。無いと、2 つのセッションがほぼ同時に
@@ -179,7 +188,9 @@ function acquireLock(dir) {
       fs.writeFileSync(file, token, { flag: 'wx' });
       return { file, token };
     } catch (e) {
-      if (e.code !== 'EEXIST') return null;
+      // EPERM / EACCES も競合として待ち直す。Windows では、持ち主が消したロックを他のプロセスの statSync が
+      // 開いている間は削除が保留され、その間の作成がこれらで失敗する。諦めると同時の合図を取りこぼす
+      if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) return null;
     }
     try {
       if (Date.now() - fs.statSync(file).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(file); continue; }

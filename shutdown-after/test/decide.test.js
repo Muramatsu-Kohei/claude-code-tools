@@ -53,6 +53,8 @@ const OTHER = {
   idleSignaled: { status: 'idle', confirm: 'answered', signaled: true, lastStopAt: NOW - 600000 },
   idleUnsignaled: { status: 'idle', confirm: 'answered', signaled: false, lastStopAt: NOW - 600000 },
   idleRequested: { status: 'idle', confirm: 'requested', signaled: false, lastStopAt: NOW - 600000 },
+  // 確認を求めた後に予約し直された(lastStopAt が予約より前)。返事を書いている最中なので止める
+  idleRequestedBefore: { status: 'idle', confirm: 'requested', signaled: false, lastStopAt: NOW - 2 * H },
   idleNoneAfter: { status: 'idle', confirm: 'none', signaled: false, lastStopAt: NOW - 600000 },
   idleSignaledText: { status: 'idle', confirm: 'answered', signaled: 'true', lastStopAt: NOW - 600000 },
   busy: { status: 'busy', confirm: 'none', signaled: false, lastStopAt: NOW - 2 * H },
@@ -210,7 +212,7 @@ check('event が null でも例外を投げない', decide(firing, null, NOW).fi
   let threw = null;
   for (let i = 0; i < 20000 && !threw; i++) {
     const st = rng.next() < 0.1 ? junk() : { armed: rng.next() < 0.5 ? junk() : { armedAt: junk(), expiresAt: junk(), action: junk() }, sessions: { s1: junk(), o: junk(), [String(junk())]: junk() } };
-    const ev = { type: rng.pick(['Stop', 'UserPromptSubmit', 'StopFailure', 'SessionEnd', junk()]), sessionId: rng.pick(['s1', 'o', junk()]), backgroundTasks: junk(), sessionCrons: junk(), lastAssistantMessage: rng.pick([SIGNAL, junk()]) };
+    const ev = { type: rng.pick(['Stop', 'UserPromptSubmit', 'PreToolUse', 'StopFailure', 'SessionEnd', junk()]), sessionId: rng.pick(['s1', 'o', junk()]), backgroundTasks: junk(), sessionCrons: junk(), lastAssistantMessage: rng.pick([SIGNAL, junk()]) };
     try { decide(st, ev, rng.pick([NOW, junk()])); } catch (e) { threw = `${e.stack}\n${JSON.stringify({ st, ev })}`; }
   }
   check('壊れた値 20000 件で例外を投げない', threw === null, threw);

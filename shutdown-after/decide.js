@@ -133,6 +133,9 @@ function onStop(state, sessions, event, prev, now) {
     // idle の記録は Stop が必ず lastStopAt と一緒に書く。欠けた・数値でない記録は一部だけ壊れたもので、
     // 予約後に作業したかが分からない。workedSince に渡すと「作業していない」に倒れて素通しするので、ここで止める
     else if (!isTime(o.lastStopAt)) reasons.push(`other-unreadable:${id}`);
+    // 確認を求めた直後のセッションは、返事を書いている最中(= ターンの途中)。予約し直しで armedAt が
+    // lastStopAt より後になると workedSince は「予約後に作業していない」と見るので、その前に止める
+    else if (o.confirm === 'requested') reasons.push(`other-confirming:${id}`);
     else if (workedSince(o, state.armed.armedAt) && !(o.confirm === 'answered' && o.signaled === true)) reasons.push(`other-unsignaled:${id}`);
   }
   if (reasons.length) return { fire: false, reasons, session: s, block: null };

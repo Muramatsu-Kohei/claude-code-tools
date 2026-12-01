@@ -53,6 +53,16 @@ function decideAndWrite(dir, input, locked) {
   // 自分のセッションの記録を先に書く。ここで失敗したら投げて発動に進まない
   if (r.session !== undefined) state.writeSession(dir, event.sessionId, r.session);
   const fired = r.fire && state.consumeArm(dir, st.armed.armedAt);
+  // 実行の失敗(未知の action など)を判定の記録に載せるため、記録より先に実行する。予約は消費済みなので、
+  // 記録に「発動」とだけ出ると、何も起きずに予約が消えた理由を status から追えない
+  let executeError;
+  if (fired) {
+    try {
+      power.execute(st.armed, (entry) => state.appendLog(dir, entry));
+    } catch (e) {
+      executeError = String(e && e.message);
+    }
+  }
   // 「実機で確かめること」の材料。応答の本文は記録しない(会話の中身をログに残さない)。
   // 背景の作業は欄の有無と件数だけを残す(欄が来るかどうか自体を確かめたい)
   const count = (v) => (Array.isArray(v) ? v.length : typeof v);
@@ -62,6 +72,7 @@ function decideAndWrite(dir, input, locked) {
     session: event.sessionId,
     fire: r.fire,
     fired,
+    ...(executeError !== undefined && { executeError }),
     reasons: r.reasons,
     ...(event.type === 'Stop' && {
       backgroundTasks: count(event.backgroundTasks),
@@ -70,7 +81,6 @@ function decideAndWrite(dir, input, locked) {
       blocked: r.block !== null,
     }),
   });
-  if (fired) power.execute(st.armed, (entry) => state.appendLog(dir, entry));
   if (r.block) process.stdout.write(JSON.stringify({ decision: 'block', reason: r.block }));
 }
 
