@@ -1,0 +1,201 @@
+# cct: 自作コマンドの入口
+
+`swap`・`worklog`・`shutdown-after` などの自作コマンドを `cct <ツール> [引数...]` の形にまとめる入口と、
+その入口を置くインストーラ(`cct install`)の設計記録。実装前に方針を固めるための文書で、
+実装が進んだら README と各ツールの README に要点を移す。
+
+## 名前
+
+`cct` は claude-code-tools(このリポジトリ)の頭文字。2026-12-02 に確定した。
+
+- 衝突の確認: `where cct`(cmd / PowerShell)と `type cct`(Git Bash)のどちらでも見つからない。
+  配置先の `~/.local/bin` にも同名のものはない
+- 3 文字なので `! cct worklog list` のように何度も打っても負担が小さい。`cc` は C コンパイラ、
+  `ct` は他ツールと衝突しやすい
+- `claude-` で始まる名前は Anthropic 公式のコマンドと紛れるので使わない
+- 確定を急いだのは、スキル・インストーラ・`~/.cct/` がこの名前を前提にするため。後から変えると全部の書き換えになる
+
+## なぜ入口をまとめるのか
+
+いまは配置の仕方がツールごとに 3 通りに割れている。
+
+| ツール | 入口 | 置き方 |
+|---|---|---|
+| account-guard の `swap` | `swap` / `swap.cmd` | `~/.local/bin` に手でコピーし、中の絶対パスを書き換える |
+| claude-worklog | `bin/worklog` / `bin/worklog.cmd` | 同上(README の手順) |
+| shutdown-after | `shutdown-after` / `shutdown-after.cmd` | ツールのフォルダごと PATH に足す |
+
+このままだと、ツールが増えるたびに PATH が伸びるか、手でコピーした複製が増える。複製は中に
+絶対パスを持つので、リポジトリを動かすと全部書き換えになる。入口を 1 つにすると、PATH に置くのは
+`cct` だけで済み、パスの書き換えも `cct install` を叩き直すだけになる。
+
+## 形
+
+```
+cct <ツール> [引数...]     各ツールへ振り分ける(例: cct worklog list、cct swap team)
+cct install [ツール...]    入口を置き、ツールを登録する(引数なしは全ツール)
+cct uninstall [ツール...]  登録を外す(引数なしは全部と入口)
+cct list                   登録済みのツールとその実パスを表示する
+cct help                   使い方
+```
+
+- サブコマンド名はツール側が名乗る(下の「マニフェスト」)。`swap` は account-guard の中の機能なので、
+  ツール名でなく `swap` を名乗る
+- `install` / `uninstall` / `list` / `help` は予約語。ツールはこれと同じ名前を名乗れない
+  (インストーラが衝突を検出して登録を拒否する)
+- 登録されていない名前を叩いたら、`cct install <ツール>` で入れられることを案内して非 0 で終わる
+
+### マニフェスト
+
+各ツールのフォルダに `cct.json` を置き、`cct` に何を名乗るかを宣言する。
+
+```json
+{
+  "commands": { "swap": "swap.js" },
+  "hooks": "hooks-snippet.json"
+}
+```
+
+- `commands` はサブコマンド名からエントリスクリプト(ツールのフォルダからの相対パス)への対応
+- `hooks` は後で入れるフック登録(下の「将来: フックの登録」)が読むファイル。今の PR では読まない
+- `cct.json` を置かないツールは `cct` から見えないだけで、単体ではこれまでどおり動く
+
+インストーラがリポジトリ直下のフォルダを走査して `cct.json` を探す。ツールの一覧を `cct` 側に
+書かないのは、ツールを足すたびに `cct` を直す必要をなくすため。
+
+### 振り分け
+
+`cct.js` はエントリスクリプトを **子プロセス**(`node <エントリ> 引数...`)で起動し、終了コードを
+そのまま返す。stdin / stdout / stderr は引き継ぐ。
+
+- 同じプロセスで `require` しないのは、各ツールが「自分がメインのモジュールである」前提で
+  `process.argv`・終了コード・カレントディレクトリを扱っているから。`require` だとその前提が崩れる
+- 代償は node の起動 1 回分(数十ミリ秒)。人が叩くコマンドなので問題にならない
+- フックは `cct` を経由しない。フックは呼ばれる回数が多く、起動 1 回分の遅れが積み上がるため。
+  フックの登録先はこれまでどおり各ツールのスクリプトを直接指す
+- Ctrl+C は子プロセスにも届くので、`cct.js` 側は SIGINT で先に死なず、子の終了を待ってその終了コードを返す
+
+## インストーラ
+
+最初の 1 回はリポジトリから直接叩く。
+
+```sh
+node <リポジトリ>/cct/cct.js install
+```
+
+これで次のものができる。
+
+1. **入口の 2 ファイル**を `~/.local/bin` に置く
+   - `cct`(Git Bash 用、拡張子なし): `exec node "<リポジトリ>/cct/cct.js" "$@"`
+   - `cct.cmd`(cmd / PowerShell 用): `@node "<リポジトリ>\cct\cct.js" %*`。コメントは ASCII だけにする
+     (cmd は `.cmd` を CP932 で読むので、日本語が入ると構文エラーになる)
+   - 両方要るのは、Claude Code の `!` を Git Bash が解釈し、`.cmd` を拾わないため
+   - 中身はインストーラが実パスを埋めて生成する。リポジトリには実パスを持ったファイルを置かない
+     (公開リポジトリに手元のパスを残さないため)
+2. **登録簿** `~/.cct/installed.json` を書く
+
+```json
+{
+  "version": 1,
+  "repo": "C:/path/to/claude-code-tools",
+  "shims": ["~/.local/bin/cct", "~/.local/bin/cct.cmd"],
+  "tools": {
+    "account-guard": { "path": "C:/path/to/claude-code-tools/account-guard", "commands": { "swap": "swap.js" } },
+    "claude-worklog": { "path": "C:/path/to/claude-code-tools/claude-worklog", "commands": { "worklog": "worklog.js" } }
+  }
+}
+```
+
+- `cct.js` は振り分けのたびにこれを読み、サブコマンド名から実パスを引く。ツールを選んで入れられる
+  ように、リポジトリにあるツールでなく **入れたツール** を正とする
+- 置き場所を `~/.claude` にしないのは、そこが Claude Code の設定ディレクトリだから。
+  `CLAUDE_CONFIG_DIR` でアカウントごとに分けると `~/.claude` が複数になるが、`cct` はアカウントでなく
+  ユーザーに 1 つでよい
+- リポジトリの外に置くのは、実パスを公開リポジトリに入れないため
+- リポジトリを動かしたら、新しい場所で `node <新しい場所>/cct/cct.js install` を叩き直す。
+  入口の 2 ファイルと登録簿が新しいパスで上書きされる
+
+### 繰り返し叩いてよい
+
+`cct install` は何度叩いても同じ結果になるようにする。既に入口があれば中身を比べ、同じなら触らない。
+違えば(リポジトリを動かした場合など)上書きし、何を変えたかを表示する。`~/.local/bin` が PATH に
+無ければ、置いたうえで PATH に足す方法を案内する(PATH はインストーラからは書き換えない。
+シェルの設定ファイルや環境変数の編集はユーザーの環境ごとに違い、壊したときの影響が大きいため)。
+
+## 将来: フックの登録
+
+いまは各ツールの `hooks-snippet.json` を見て、ユーザーが `~/.claude/settings.json` に手で写している。
+スニペットの中のパスは例のまま(`C:/claude/ClaudeCode/...`)なので、写すときに書き換えも要る。
+これを `cct install --hooks` で肩代わりする。
+
+- 書き込む前に `settings.json` のバックアップを取り、追記する差分を表示してから書く
+- 同じフックが既にあれば足さない(コマンドのパスで判定する)
+- 足したものは登録簿に記録し、`cct uninstall` では **自分が足したものだけ** を外す。
+  ユーザーが手で足したフックには触らない
+- Claude Code から `cct install --hooks` を叩かせない。ユーザーが `!` で打つ。auto モードの classifier は
+  `settings.json` の編集をブロックするし、権限の変更は本人が見て決めるべきものだから
+
+フックの登録は今回の 2 本の PR に含めない(下の「PR の分け方」)。
+
+## README の約束の書き換え
+
+README の冒頭は「各ツールは独立して動作し、ツール間で共有するコードはありません」と書いている。
+`cct` はツールを読み込むので、字面どおりには成り立たなくなる。守りたかったのは「1 つのツールだけを
+取り出しても動く」ことなので、それが伝わるように改める。
+
+> コマンドは `cct <ツール>` で呼びます。`cct` は各ツールのマニフェスト(`cct.json`)に従って起動するだけで、
+> ツールは `cct` のコードを読み込みません。`cct` を入れずに使いたいツールだけを取り出す場合は、
+> `node <ツール>/<スクリプト>` で直接起動できます。
+
+依存の向きは `cct` → 各ツールの一方向に限る。ツールから `cct` を `require` しない。
+
+## PR の分け方
+
+### PR A: cct 本体
+
+- `cct/cct.js`(振り分け・`install`・`uninstall`・`list`・`help`)とテスト
+- 各ツールの `cct.json`(account-guard の `swap`、claude-worklog の `worklog`、shutdown-after の `shutdown-after`)
+- README の冒頭の約束の書き換え、`cct` の行をツール一覧に足す
+- 既存のラッパー・スキル・各ツールの README には触らない
+
+マージ後は `worklog` と `cct worklog` の両方が動く状態になる。ここで数日使って入口の不具合を出し切る。
+
+### PR B: 移行
+
+- claude-worklog のスキル(wrap / finish / handoff)の `worklog ...` を `cct worklog ...` に書き換える(分岐は入れない)
+- `worklog.js` の案内文(「全文は worklog list --verbose で確認できる」、使い方の表示など)を `cct worklog` に合わせる
+- 単体ラッパー(`account-guard/swap.cmd`、`claude-worklog/bin/`、`shutdown-after/shutdown-after`・`.cmd`)を消す
+- 各ツールの README の導入手順を `cct install` に書き換え、退避路として `node` での直接起動を 1 行添える。
+  account-guard の README は `swap.cmd` の説明がまとまった量あるので、そこを `cct swap` に置き換える
+- `docs/shutdown-after.md` 末尾の「関連: 自作コマンドの入口 `cct`」を、この文書へのリンクに差し替える
+  (shutdown-after 側の作業とファイルが重なるので、そちらがマージされてから入れる)
+
+### その後(別 PR)
+
+- フックの登録(`cct install --hooks`)
+- 移行期間の終わりに、手元の `~/.local/bin` の `swap` / `worklog` を消す(リポジトリの変更ではなく手元の作業)
+
+## 移行手順(手元)
+
+1. PR A をマージし、`node <リポジトリ>/cct/cct.js install` を叩く
+2. `cct list` で 3 ツールが実パスつきで出ること、`cct worklog list` と `worklog list` が同じ結果になることを確かめる
+3. PR B をマージする。スキルが `cct worklog` を呼ぶようになる。**同時に PATH から shutdown-after のフォルダを外し**、
+   以後は `! cct shutdown-after status` を使う。PATH はリポジトリのフォルダを直接指していて、PR B でそこの
+   ラッパーが消えるため、マージした時点で `! shutdown-after` は使えなくなる
+4. `/wrap` を 1 回通し、記録が入ることを確かめる
+5. 移行期間(数日)の後、`~/.local/bin` の `swap`・`swap.cmd`・`worklog`・`worklog.cmd` を消す。
+   これらは手でコピーした複製でスクリプトを直接指しているので、PR B の後も移行期間中は動き続ける
+
+## 決定: 入口は cct の 1 通りにする(2026-12-02)
+
+リポジトリ内の単体ラッパー(`account-guard/swap.cmd`、`claude-worklog/bin/worklog`・`worklog.cmd`、
+`shutdown-after/shutdown-after`・`shutdown-after.cmd`)は PR B で消す。スキルも `cct worklog` だけを書き、
+「`cct` が無ければ `worklog`」のような分岐は入れない。
+
+- 入口を複数許すなら、まとめる意味がない。案内も「cct の場合」「単体の場合」の 2 通りを書き続けることになる
+- 単体で動くかどうかを決めているのはラッパーでなくスクリプト本体。`node <場所>/claude-worklog/worklog.js list`
+  は `cct` が無くても動くので、ラッパーを消して失うのは短く打てることだけ。1 ツールだけ取り出して使う道は残る
+- フックは `cct` を通らずスクリプトを直接呼ぶので、`cct` が壊れても自動で動く部分(記録・保護)は止まらない。
+  止まるのは手で打つコマンドとスキルで、その退避路として `node <場所>/<ツール>/<スクリプト>` を README に書く
+- `docs/shutdown-after.md` に書いた「既存の `swap.cmd` などはそのまま残し、単体で取り出す人に影響させない」は
+  これで覆す。取り出す人への影響はスクリプトの直接起動で吸収できると判断した
