@@ -17,7 +17,8 @@
 
 ## なぜ入口をまとめるのか
 
-いまは配置の仕方がツールごとに 3 通りに割れている。
+いまは配置の仕方が 2 通り(フォルダごと PATH に足す/`~/.local/bin` にコピーして中のパスを書き換える)に割れていて、
+作者の手元ではさらに、PATH に足す方式のはずの `swap` を複製して使っている。
 
 | ツール | 入口 | 置き方 |
 |---|---|---|
@@ -52,10 +53,12 @@ cct help                   使い方
 
 ```json
 {
-  "commands": { "swap": "swap.js" },
+  "commands": { "swap": "swap.js", "guard": "account-guard.js" },
   "hooks": "hooks-snippet.json"
 }
 ```
+
+(account-guard の例。1 つのツールが複数のサブコマンドを名乗ってよい)
 
 - `commands` はサブコマンド名からエントリスクリプト(ツールのフォルダからの相対パス)への対応
 - `hooks` は後で入れるフック登録(下の「将来: フックの登録」)が読むファイル。今の PR では読まない
@@ -80,13 +83,8 @@ cct help                   使い方
   `cct guard unlock` なら両方の語が残るので今のまま止まるが、サブコマンドを別の名前(例: `cct ag unlock`)に
   すると遮断をすり抜ける。名前を変えるなら判定も同じ PR で直す。解除はこれまでどおりユーザーが
   `! cct guard unlock` で打つ(`!` のコマンドはフックを通らない)
-- **別名による迂回を判定に合流させる**: `installed.json` や `cct.json` を書き換えれば、`account-guard.js` を
-  `guard` 以外の名前(例: `ag`)で登録でき、`cct ag unlock` は今の判定をすり抜ける。PR A で、`account-guard.js` の
-  解除判定に「`cct` と `unlock` が語として両方ある」場合も加える。`cct worklog list --grep unlock` のような
-  無関係のコマンドも止まるが、account-guard はもともと過剰検出を許容する方針で、必要ならユーザーが `!` で打てる。
-  cct 側で名前を縛る新しい判定は作らない(判定を 2 か所に分けると、片方だけ直す退行が起きる)
-- 残る限界: Claude が自分でラッパーのファイルを書き、`guard` も `cct` も含まない名前で呼べば、今でもすり抜けられる。
-  これは cct 以前からある、コマンド文字列で判定する方式の限界で、cct はこの種類を増やさない(上の合流で塞ぐ)が解消もしない
+- 別名(例: `cct.json` に `"ag": "account-guard.js"` を足して `cct ag unlock`)による迂回は、下の「脅威モデル」の
+  対象外として扱う。account-guard の解除判定は変えない
 - 対象外: usage-tracker(`analyze.js`・`guard.js`・`transcript/*.js` は `node` で直接叩く運用で、ラッパーが無い)、
   claude-window-keeper(PowerShell のスクリプトで、`cct` は node のエントリしか起動しない)、
   claude-statusline(Claude Code が起動するもので、人が叩くコマンドが無い)。必要になったら `cct.json` を足す
@@ -103,8 +101,30 @@ cct help                   使い方
   フックの登録先はこれまでどおり各ツールのスクリプトを直接指す
 - Ctrl+C は子プロセスにも届くので、`cct.js` 側は SIGINT で先に死なず、子の終了を待ってその終了コードを返す。
   ただし `cct.cmd` 経由(cmd / PowerShell)では、cmd が「バッチ ジョブを終了しますか (Y/N)?」を出し、Y と答えると
-  呼び出し元に見える終了コードは cmd のものになる。これは `.cmd` という入口の制約として受け入れる
-  (Git Bash の `cct` は `exec` で node に置き換わるので、この問題は起きない)
+  呼び出し元に見える終了コードは cmd のものになる。これは `.cmd` という入口の制約として受け入れる。
+  Git Bash の `cct` も、Windows では `exec` が node へ本当には置き換わらず、bash が子を起動して待つ形になる
+  (mintty 上でのネイティブのコンソールプログラムの Ctrl+C の扱いも環境で変わる)。どちらの入口でも、
+  Ctrl+C の後の終了コードは実測してから README に書き、保証しない場合はそう書く
+
+### 脅威モデル
+
+cct が安全の前提に触れるのは、account-guard の解除の遮断と、Claude Code の allow ルールの 2 つ。
+どちらも守る対象は「Claude が普段の作業の流れで、承認なしに危険な操作へ届くこと」で、
+**Claude が意図してコードや設定を書き換えて仕組みを外す攻撃は対象外**とする。account-guard 自身も同じ前提に立つ
+(歯止めは `!` との経路の分離で、リポジトリのソースや手元のラッパーを Claude が書き換えれば外せる)。
+
+| 経路 | 扱い |
+|---|---|
+| `cct guard unlock` を Claude が打つ | 今の判定(`guard` と `unlock` の 2 語)で止まる。`guard` は改名しない |
+| `cct.json` に別名を足して `cct ag unlock` | 対象外(リポジトリの書き換え。`account-guard.js` 自体を書き換えるのと同じ種類で、git の差分に残る) |
+| 登録簿を書き換えて allow の当たるサブコマンドを任意のスクリプトに向ける | 振り分け先を登録簿から引かないことで塞ぐ(上の「登録簿」) |
+| 入口(`~/.local/bin/cct`)を書き換える | 対象外。いまの `~/.local/bin/worklog` などと同じで、cct で新しく増える経路ではない |
+| `cct swap` / `cct guard` が自動で走る | allow に入れない(下の「権限ルールが当たらなくなる」) |
+| フックの登録で `settings.json` を書き換える | 将来の PR。ユーザーが `!` で打つ前提(下の「将来: フックの登録」) |
+
+account-guard の解除判定に「`cct` と `unlock` の 2 語」を足す案は採らない。スキルが Claude 自身の実行で
+`cct worklog add --summary "...unlock..."` を叩くと、要約に語が入っただけで記録が止まり、`!` に逃がす道も無い。
+対象外の経路を塞ぐために、普段の経路を壊すことになる。
 
 ## インストーラ
 
@@ -135,14 +155,21 @@ node <リポジトリ>/cct/cct.js install
   "repo": "C:/path/to/claude-code-tools",
   "shims": ["C:/Users/<ユーザー>/.local/bin/cct", "C:/Users/<ユーザー>/.local/bin/cct.cmd"],
   "tools": {
-    "account-guard": { "path": "C:/path/to/claude-code-tools/account-guard", "commands": { "swap": "swap.js" } },
+    "account-guard": { "path": "C:/path/to/claude-code-tools/account-guard", "commands": { "swap": "swap.js", "guard": "account-guard.js" } },
     "claude-worklog": { "path": "C:/path/to/claude-code-tools/claude-worklog", "commands": { "worklog": "worklog.js" } }
   }
 }
 ```
 
-- `cct.js` は振り分けのたびにこれを読み、サブコマンド名から実パスを引く。ツールを選んで入れられる
-  ように、リポジトリにあるツールでなく **入れたツール** を正とする
+- 登録簿の役割は「どのツールを入れたか」と、`cct list` の表示・`uninstall` のための記録に限る。
+  **振り分け先は登録簿の実パスから引かない**。`cct.js` は自分が置かれたリポジトリ(`cct.js` の場所の 1 つ上)の
+  各ツールの `cct.json` を読み、そこからエントリを解決する。登録簿は「そのツールが入っているか」の判定にだけ使う
+  - 登録簿はリポジトリの外にあり、書き換えても git に痕跡が残らない。ここを振り分け先にすると、
+    `Bash(cct worklog add *)` のようなサブコマンド単位の allow が「登録簿が指す任意のスクリプトを承認なしで実行」に化ける。
+    リポジトリの `cct.json` から引けば、振り分け先を変えるにはリポジトリのファイルを書き換えるしかなく、差分に残る。
+    これはいまの allow(スクリプトのパスに当てている)と同じ水準
+  - 登録簿の実パスと `cct.json` から解決した実パスが食い違ったら(リポジトリを動かした、登録簿が壊れた)、
+    振り分けずに `cct install` の打ち直しを案内して非 0 で終わる
 - 置き場所を `~/.claude` にしないのは、そこが Claude Code の設定ディレクトリだから。
   `CLAUDE_CONFIG_DIR` でアカウントごとに分けると `~/.claude` が複数になるが、`cct` はアカウントでなく
   ユーザーに 1 つでよい
@@ -202,9 +229,11 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
   - 生成した `cct.cmd` と `cct` を実際に通して、日本語・空白・引用符を含む引数が届くことを確かめる
     (`cct.js` を直接叩くテストだけだと、入口の層の化けを見逃す)。`%`・`^`・`&`・`!` は `.cmd` 経由では保証しない
   - `uninstall` は登録簿の `shims` に印の無いファイルが載っていても消さない
+  - 登録簿のツールの実パスを別の場所に書き換えても、振り分け先は変わらない(リポジトリの `cct.json` から解決し、
+    食い違いは案内つきの非 0 になる)。登録簿から引く実装に戻すとこのテストが落ちることを確かめる
+  - `cct guard unlock` が account-guard の今の解除判定で止まる(判定のテストに 1 件足す。account-guard.js 自体は変えない)
+  - Ctrl+C の後の終了コードを、`cct` と `cct.cmd` の両方の入口で実測して記録する(自動テストにしにくければ手順として残す)
 - 各ツールの `cct.json`(上の「対象のツール」の 4 つ)
-- `account-guard.js` の解除判定に `cct` + `unlock` を加える(上の「別名による迂回を判定に合流させる」)。
-  `cct ag unlock` を止めるテストと、判定を外すとそのテストが落ちることを確かめる
 - README の冒頭の約束の書き換え、`cct` の行をツール一覧に足す
 - 既存のラッパー・スキル・各ツールの README には触らない
 
@@ -285,7 +314,8 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
   `move --all --force` のような書き換え系まで承認なしで通る(いまの PowerShell の allow は `worklog list *` だけで、
   広げる理由が無い)。**`Bash(cct *)` で一括に許すのはもっと悪い**。`cct swap` まで素通りになり、マシン全体の
   認証を入れ替えるコマンドが自動で走りうる。`cct swap` と `cct guard` は allow に入れない。入口を 1 つにすると
-  権限の粒度が粗くなりやすいので、ルールはサブコマンド単位で書く。settings.json は Claude Code からは
+  権限の粒度が粗くなりやすいので、ルールはサブコマンド単位で書く。サブコマンド単位の allow が意味を持つのは、
+  振り分け先を登録簿でなくリポジトリの `cct.json` から引くから(上の「登録簿」と「脅威モデル」)。settings.json は Claude Code からは
   編集できない(auto モードの classifier がブロックする)ので、ユーザーが `/permissions` で足す
 - **1 か所の故障で手打ちのコマンドが全部止まる**: `cct.js` か `installed.json` が壊れると、手打ちのコマンドと
   スキル(wrap / finish / handoff)が止まる。フックは `cct` を通らないので記録と保護は止まらない。
