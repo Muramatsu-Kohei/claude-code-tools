@@ -109,6 +109,24 @@ const sb = makeSandbox('hook');
   sb.cli();
   const o = sb.cli('forget', 'old');
   check('forget: 古い busy は --force なしで消せ、予約が残っていることを知らせる', o.status === 0 && sb.readJson('sessions/old.json') === undefined && o.stdout.includes('予約が残っている'), JSON.stringify(o));
+  // waiting / paused は Stop の後に updatedAt が更新されないので、古く見えても --force なしでは消さない
+  for (const status of ['waiting', 'paused']) {
+    sb.writeRaw(`sessions/${status}.json`, JSON.stringify({ status, updatedAt: Date.now() - 2 * 3600000, lastStopAt: Date.now() - 2 * 3600000 }));
+    const w = sb.cli('forget', status);
+    check(`forget: 2 時間前の ${status} も --force なしでは断る`, w.status === 1 && w.stderr.includes('--force') && sb.readJson(`sessions/${status}.json`) !== undefined, JSON.stringify(w));
+    check(`forget --force で ${status} を消せる`, sb.cli('forget', status, '--force').status === 0 && sb.readJson(`sessions/${status}.json`) === undefined);
+  }
+  // 取り消しは、ロックが持たれていても(待ち切れなくても)行う。発動しない側の操作なので諦めない
+  sb.writeRaw('lock', 'held-by-other');
+  const t0 = Date.now();
+  const lockedCancel = sb.cli('cancel');
+  const waited = Date.now() - t0;
+  check('cancel: ロックが取れなくても予約を消す', lockedCancel.status === 0 && sb.readJson('armed.json') === undefined && lockedCancel.stdout.includes('取り消した'), JSON.stringify(lockedCancel));
+  // ロックを取りにいっている(Stop フックの判定と並ばない)ことの確認。取りにいかなければ待たずに終わる
+  check(`cancel: ロックが空くのを待ってから消す(${waited} ms)`, waited >= 900);
+  check('cancel: 他人のロックは消さない', fs.existsSync(path.join(sb.dir, 'lock')));
+  fs.unlinkSync(path.join(sb.dir, 'lock'));
+  sb.cli();
   sb.cli('cancel');
   check('forget: 記録の無い ID は終了 1', sb.cli('forget', 'nobody').status === 1);
   check('予約の出力に、作業中のセッションが載っているかの確認を促す文がある', (() => { const r = sb.cli(); sb.cli('cancel'); return r.stdout.includes('busy / waiting で載っているか'); })());
@@ -185,22 +203,32 @@ const sb = makeSandbox('hook');
 // --- 同時に合図しても取りこぼさない(ロックで 1 本ずつ判定するので、最後の 1 つが他の合図を読める)---
 {
   const { spawn } = require('child_process');
-  const ids = ['A', 'B', 'C', 'D'];
+  const ids = ['A', 'B'];
+  // 各フックが他のセッションを列挙した直後に 400 ms 止まるようにして、読みと書きを確実に重ねる。重ねないと
+  // node の起動のばらつきで実質 1 本ずつ動き、ロックを外しても通ってしまう。ロックがあれば 1 本ずつ並び
+  // (後の 1 つの待ちは約 400 ms で LOCK_WAIT_MS に収まる)、後の 1 つが先の合図を読んで発動する。
+  // ロックが無ければ両方が合図の書かれる前を読み、どちらも発動しない。
+  // 2 セッションにしているのは、4 セッション・150 ms では Windows の起動のずれが待ちを超え、ロックを外しても
+  // 5 ラウンド中 3 ラウンドが通ったため(待ちを延ばすとロックの待ちの上限を超えるので、本数の方を減らした)
+  const delayEnv = {
+    NODE_OPTIONS: `--require "${path.join(__dirname, 'fault-fs.js').replace(/\\/g, '/')}"`,
+    SA_FAULT: JSON.stringify({ call: 'readdirSync', nth: 1, match: '.shutdown-after', kind: 'delay', ms: 400 }),
+  };
   const runRound = () => {
     sb.reset();
     sb.cli();
     const now = Date.now();
     for (const id of ids) sb.writeRaw(`sessions/${id}.json`, JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: now, updatedAt: now }));
     return Promise.all(ids.map((id) => new Promise((resolve) => {
-      const p = spawn(process.execPath, [path.join(__dirname, '..', 'hook.js')], { env: { ...process.env, USERPROFILE: sb.home, HOME: sb.home }, windowsHide: true });
+      const p = spawn(process.execPath, [path.join(__dirname, '..', 'hook.js')], { env: { ...process.env, USERPROFILE: sb.home, HOME: sb.home, ...delayEnv }, windowsHide: true });
       p.on('close', resolve);
       p.stdin.end(JSON.stringify(ev.stop(id, SIGNAL)));
     }))).then(() => sb.fires());
   };
   module.exports.concurrentSignals = (async () => {
     const results = [];
-    for (let i = 0; i < 5; i++) results.push(await runRound());
-    check(`4 セッションが同時に合図: 毎回ちょうど 1 回発動する(${results.join(',')})`, results.every((n) => n === 1));
+    for (let i = 0; i < 8; i++) results.push(await runRound());
+    check(`2 セッションが同時に合図: 毎回ちょうど 1 回発動する(${results.join(',')})`, results.every((n) => n === 1));
   })();
 }
 
@@ -232,6 +260,16 @@ const sb = makeSandbox('hook');
     const state = require('../state');
     check('判定に使った予約と違えば消費しない', state.consumeArm(sb.dir, 1000) === false && sb.readJson('armed.json').armedAt === 2000);
     check('予約が無ければ消費しない', (sb.reset(), state.consumeArm(sb.dir, 1000)) === false);
+    // 消費しかけた予約を戻すとき、その間に書かれた新しい予約(予約し直し)を古い予約で上書きしない
+    sb.reset();
+    sb.writeRaw('armed.json', JSON.stringify({ armedAt: 3000, expiresAt: 4000, action: 'shutdown' }));
+    sb.writeRaw('taken', JSON.stringify({ armedAt: 2000, expiresAt: 3000, action: 'shutdown' }));
+    state.restoreArm(path.join(sb.dir, 'taken'), path.join(sb.dir, 'armed.json'));
+    check('予約を戻すとき、新しい予約があれば上書きせずに捨てる', sb.readJson('armed.json').armedAt === 3000 && !fs.existsSync(path.join(sb.dir, 'taken')));
+    fs.unlinkSync(path.join(sb.dir, 'armed.json'));
+    sb.writeRaw('taken', JSON.stringify({ armedAt: 2000, expiresAt: 3000, action: 'shutdown' }));
+    state.restoreArm(path.join(sb.dir, 'taken'), path.join(sb.dir, 'armed.json'));
+    check('予約を戻すとき、戻し先が空なら戻す', sb.readJson('armed.json').armedAt === 2000 && !fs.existsSync(path.join(sb.dir, 'taken')));
     report();
   });
 }

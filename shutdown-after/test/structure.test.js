@@ -23,8 +23,22 @@ const POWER_PATTERNS = [
 // プロセスを起動できるもの。電源操作は外部コマンドで行うので、起動の手段ごと power.js に閉じ込める
 const SPAWN_PATTERNS = [/child_process/, /\bprocess\.binding\b/, /\bworker_threads\b/];
 
-const codeFiles = fs.readdirSync(ROOT).filter((f) => /\.(js|cmd|ps1|bat)$/i.test(f) || f === 'shutdown-after');
-check(`検査対象のファイルがある(${codeFiles.join(', ')})`, codeFiles.includes('decide.js') && codeFiles.includes('hook.js') && codeFiles.includes('power.js'));
+// test/ を除く全ファイルをサブディレクトリまで検査する。拡張子で絞ると、.mjs・.vbs・lib/ の下など
+// 想定外の形式や場所に置いたコードが素通りする。除くのは文章(.md)とライセンスだけで、未知の拡張子も検査に入る
+function listFiles(dir, rel = '') {
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) {
+      if (r !== 'test') out.push(...listFiles(path.join(dir, e.name), r));
+    } else if (!/\.md$/i.test(e.name) && e.name !== 'LICENSE') {
+      out.push(r);
+    }
+  }
+  return out;
+}
+const codeFiles = listFiles(ROOT);
+check(`検査対象のファイルがある(${codeFiles.join(', ')})`, ['decide.js', 'hook.js', 'power.js', 'shutdown-after', 'shutdown-after.cmd'].every((f) => codeFiles.includes(f)));
 
 for (const f of codeFiles) {
   const text = fs.readFileSync(path.join(ROOT, f), 'utf8');

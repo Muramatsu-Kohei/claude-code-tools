@@ -126,7 +126,7 @@ $ shutdown-after status
 | `shutdown-after [--hours N]` | 予約する(既に予約があれば期限を更新)。`N` は 0 より大きく 24 以下、既定 12 |
 | `shutdown-after cancel` | 予約を取り消す |
 | `shutdown-after status` | 予約・セッションの一覧・直近の Stop の判定とその理由を表示する |
-| `shutdown-after forget <session_id> [--force]` | 異常終了して `busy` のまま残ったセッションの記録を消す。30 分以内に作業中になった記録は、まだ作業中かもしれないので `--force` が要る |
+| `shutdown-after forget <session_id> [--force]` | 異常終了して `busy` のまま残ったセッションの記録を消す。30 分以内に更新された `busy` と、経過時間に関係なく `waiting`・`paused` は、まだ作業中かもしれないので `--force` が要る |
 
 Claude Code の中からは `! shutdown-after` で打つ。
 

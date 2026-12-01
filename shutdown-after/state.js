@@ -9,6 +9,7 @@
 // 読めないなど全体が分からないときは投げ、フックは何もせずに終わる。どちらも発動しない側に倒れる。
 const fs = require('fs');
 const path = require('path');
+const { validSessionId } = require('./decide');
 
 const LOG_MAX_BYTES = 1024 * 1024;
 
@@ -81,10 +82,38 @@ function load(dir) {
   return { armed, sessions };
 }
 
+// Stop 以外のイベント用に、自分の記録だけを読む。作業中の記録を書くのに他のセッションの記録も予約も要らない。
+// load を使うと sessions/ の列挙や他人の記録の読み取りの失敗で投げ、自分の記録を書き損ねる(前回の
+// 「合図あり」が残り、作業中なのに他のセッションの完了で発動しうる)。id はファイル名になるので、
+// 形の確かでないものは読まない(decide が bad-event で弾き、何も書かない)
+function loadOwn(dir, id) {
+  const sessions = {};
+  if (validSessionId(id)) {
+    const v = readJson(path.join(paths(dir).sessions, `${id}.json`));
+    if (v !== undefined) sessions[id] = v === UNREADABLE ? { status: 'unreadable' } : v;
+  }
+  return { armed: null, sessions };
+}
+
+// 自分の記録の書き込み。書き損ねると前回の記録が残り、作業中の記録なら前回の「合図あり」が生きたままになって
+// 作業中なのに他のセッションの完了で発動しうる。Windows ではウイルス対策ソフトや同時オープンで rename が
+// 一時的に EPERM / EBUSY になりやすいので、原子的な書き込みを何度か試し、それでも駄目なら本体に直接書く。
+// 直接書きが途中で切れても中身は読めない JSON になり、load で unreadable = 発動を止める側に倒れる
+const WRITE_TRIES = 3;
+const WRITE_RETRY_MS = 30;
+
 function writeSession(dir, id, record) {
   const file = path.join(paths(dir).sessions, `${id}.json`);
   if (record === null) return removeFile(file);
-  writeJson(file, record);
+  for (let i = 0; i < WRITE_TRIES; i++) {
+    try {
+      writeJson(file, record);
+      return;
+    } catch {
+      sleep(WRITE_RETRY_MS);
+    }
+  }
+  fs.writeFileSync(file, JSON.stringify(record, null, 2));
 }
 
 function removeFile(file) {
@@ -112,11 +141,19 @@ function consumeArm(dir, expectedArmedAt) {
   }
   const v = readJson(taken);
   if (v === undefined || v === UNREADABLE || v.armedAt !== expectedArmedAt) {
-    try { fs.renameSync(taken, p.armed); } catch { /* 戻せなければ予約は消えたまま = 発動しない側 */ }
+    restoreArm(taken, p.armed);
     return false;
   }
   removeFile(taken);
   return true;
+}
+
+// 消費しかけた予約を、置き換えない形で戻す。rename で戻すと、取ってから戻すまでの間に書かれた新しい予約を
+// 古い予約で上書きする。link は戻し先があれば EEXIST で失敗するので、そのときは新しい予約を残して取ったものを
+// 捨てる。リンクを作れない(FAT など)ときも予約は消えたままで、発動しない側に倒れる
+function restoreArm(taken, armedFile) {
+  try { fs.linkSync(taken, armedFile); } catch { /* 新しい予約がある・リンクを作れない */ }
+  try { fs.unlinkSync(taken); } catch { /* 残骸は .json でないので読み手に無視される */ }
 }
 
 // 「状態を読む → 判定 → 書く」を全セッションで 1 本ずつにするロック。無いと、2 つのセッションがほぼ同時に
@@ -182,4 +219,4 @@ function readLogTail(dir, n) {
   }
 }
 
-module.exports = { baseDir, paths, load, writeSession, writeArm, removeFile, consumeArm, acquireLock, releaseLock, appendLog, readLogTail };
+module.exports = { baseDir, paths, load, loadOwn, writeSession, writeArm, removeFile, consumeArm, restoreArm, acquireLock, releaseLock, appendLog, readLogTail };

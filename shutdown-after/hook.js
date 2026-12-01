@@ -1,6 +1,8 @@
 'use strict';
-// UserPromptSubmit / Stop / StopFailure / SessionEnd の共通フック。どのイベントかは入力の
+// UserPromptSubmit / PreToolUse / Stop / StopFailure / SessionEnd の共通フック。どのイベントかは入力の
 // hook_event_name で見る。「状態を読む → decide → 結果を書く」だけの薄い層で、判定は decide.js に置く。
+// PreToolUse はツール呼び出しのたびに作業中を記録し直すためのもので、UserPromptSubmit の取りこぼしや
+// 他の Stop フックによる継続で idle に見えたままになるのを防ぐ(外すと H2・H3・H6 の対策が消える)。
 //
 // 倒し方: 例外はすべて握りつぶして何も出力せずに終わる(= 発動しない、Claude も止めない)。
 // フックの失敗で Claude の作業を止めないことと、壊れた状態で発動しないことの両方を満たすため。
@@ -35,7 +37,9 @@ function main(dir) {
 
 function decideAndWrite(dir, input, locked) {
   const now = Date.now();
-  const st = state.load(dir);
+  // 全体を読むのは発動しうる Stop だけ。それ以外は自分の記録だけを読み、他のセッションの記録が読めない
+  // ことで作業中の記録を書き損ねないようにする(state.loadOwn)
+  const st = input.hook_event_name === 'Stop' ? state.load(dir) : state.loadOwn(dir, input.session_id);
   const event = {
     type: input.hook_event_name,
     sessionId: input.session_id,

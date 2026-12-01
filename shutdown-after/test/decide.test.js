@@ -71,7 +71,8 @@ function expected(arm, tasks, crons, self, msg, other) {
   const noBackground = tasks === 'empty' && crons === 'empty';
   const askedJustBefore = self === 'requested';
   const signal = msg === 'exact' || msg === 'padded';
-  const otherFine = ['absent', 'idleBefore', 'idleBeforeAnsweredNo', 'idleNoStop', 'idleSignaled'].includes(other);
+  // idleNoStop(idle なのに lastStopAt が無い)は一部だけ壊れた記録なので、発動を止める側に入れない
+  const otherFine = ['absent', 'idleBefore', 'idleBeforeAnsweredNo', 'idleSignaled'].includes(other);
   const fire = armValid && noBackground && askedJustBefore && signal && otherFine;
   // 確認を求めるのは、予約が有効で背景の作業が無く、まだこのターン列で確認していないとき
   const block = armValid && noBackground && ['absent', 'none', 'garbage', 'notObject'].includes(self);
@@ -189,6 +190,12 @@ check('event が null でも例外を投げない', decide(firing, null, NOW).fi
 {
   const base = { armed: ARMS.ok, sessions: { s1: SELF.requested, a: OTHER.idleSignaled, b: OTHER.idleSignaled } };
   check('3 セッションとも合図済み: 発動する', decide(base, goodStop, NOW).fire === true);
+  // idle で lastStopAt が欠けた・数値でない・0 の記録は、合図済みに見えても壊れた記録として止める
+  for (const lastStopAt of [undefined, 'x', 0]) {
+    const b = { ...OTHER.idleSignaled, lastStopAt };
+    const r = decide({ ...base, sessions: { ...base.sessions, b } }, goodStop, NOW);
+    check(`3 セッションのうち 1 つが idle で lastStopAt=${JSON.stringify(lastStopAt)}: other-unreadable で止める`, !r.fire && r.reasons.includes('other-unreadable:b'), JSON.stringify(r.reasons));
+  }
   for (const bad of ['idleUnsignaled', 'busy', 'paused', 'waitingBefore', 'unreadable', 'idleRequested']) {
     const st = { ...base, sessions: { ...base.sessions, b: OTHER[bad] } };
     const r = decide(st, goodStop, NOW);

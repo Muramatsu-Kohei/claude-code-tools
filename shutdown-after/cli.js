@@ -22,8 +22,11 @@ function arm(dir, args, now) {
     hours = args[0] === '--hours' && args.length === 2 ? Number(args[1]) : NaN;
     if (!(hours > 0 && hours <= MAX_HOURS)) return fail(`--hours は 0 より大きく ${MAX_HOURS} 以下で指定する`);
   }
-  const existed = state.load(dir).armed !== null;
-  state.writeArm(dir, { armedAt: now, expiresAt: now + hours * 3600000, action: 'shutdown' });
+  const existed = withArmLock(dir, () => {
+    const had = state.load(dir).armed !== null;
+    state.writeArm(dir, { armedAt: now, expiresAt: now + hours * 3600000, action: 'shutdown' });
+    return had;
+  });
   console.log(existed ? '予約を更新した。' : '予約した。');
   console.log('(試験モード: 条件がそろっても log.jsonl に記録するだけで、電源は操作しない)');
   status(dir, now);
@@ -33,9 +36,25 @@ function arm(dir, args, now) {
 }
 
 function cancel(dir) {
-  const had = state.load(dir).armed !== null;
-  state.removeFile(state.paths(dir).armed);
+  const had = withArmLock(dir, () => {
+    const v = state.load(dir).armed !== null;
+    state.removeFile(state.paths(dir).armed);
+    return v;
+  });
   console.log(had ? '予約を取り消した。' : '予約はなかった。');
+}
+
+// 予約の書き換えを、Stop フックの「判定 → 予約の消費」と 1 本ずつにする。並ぶと、フックが判定に使った予約と
+// 消費しようとした予約が食い違い、消費しかけた予約を戻す間に取り消しが挟まって、取り消したはずの予約が
+// 戻ってくる。ロックが取れなくても(残骸・待ち切れない)書き換えは行う。取り消しは発動しない側の操作なので
+// 諦めるより実行する方が安全で、予約し直しの食い違いは state.restoreArm が新しい予約を上書きしないことで守る
+function withArmLock(dir, fn) {
+  const lock = state.acquireLock(dir);
+  try {
+    return fn();
+  } finally {
+    state.releaseLock(lock);
+  }
 }
 
 function status(dir, now) {
@@ -62,7 +81,8 @@ function status(dir, now) {
 }
 
 // 最近更新された作業中の記録は、本当に作業中かもしれない。消すとそのセッションが見えなくなり作業中でも落ちうるので、
-// --force なしでは断る
+// --force なしでは断る。busy は PreToolUse が 5 分おきに updatedAt を書き直すので、30 分の空白は「ツールを
+// 30 分呼んでいない」を意味する(サブエージェントの実行中に書き直されるかは docs の「実機で確かめること」)
 const RECENT_MS = 30 * 60000;
 
 function forget(dir, id, force, now) {
@@ -71,6 +91,12 @@ function forget(dir, id, force, now) {
   const { armed, sessions } = state.load(dir);
   const s = sessions[id];
   if (!s) return fail(`セッション ${id} の記録はない。`);
+  // waiting(背景の作業・定時タスクが残っている)と paused(上限からの再開待ち)は、Stop の後に updatedAt を
+  // 更新する手段が無く、経過時間では異常終了と区別できない(2 時間のビルドを残したセッションも 30 分で古く見える)。
+  // 経過時間に関係なく --force を求める
+  if (!force && (s.status === 'waiting' || s.status === 'paused')) {
+    return fail(`セッション ${id} は ${s.status} で、背景の作業や再開を待っているかもしれない(経過時間では異常終了と区別できない)。異常終了したと確かめたら --force を付けて消す。`);
+  }
   if (!force && s.status !== 'idle' && Number.isFinite(s.updatedAt) && now - s.updatedAt < RECENT_MS) {
     return fail(`セッション ${id} は ${ago(s.updatedAt, now)}に ${s.status} になったばかりで、まだ作業中かもしれない。異常終了したと確かめたら --force を付けて消す。`);
   }

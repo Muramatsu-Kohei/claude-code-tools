@@ -130,6 +130,9 @@ function onStop(state, sessions, event, prev, now) {
     const o = raw && typeof raw === 'object' ? raw : {};
     // 読めなかった記録(state.js が status: 'unreadable' を入れる)もここで止まる
     if (o.status !== 'idle') reasons.push(`other-${o.status || 'unreadable'}:${id}`);
+    // idle の記録は Stop が必ず lastStopAt と一緒に書く。欠けた・数値でない記録は一部だけ壊れたもので、
+    // 予約後に作業したかが分からない。workedSince に渡すと「作業していない」に倒れて素通しするので、ここで止める
+    else if (!isTime(o.lastStopAt)) reasons.push(`other-unreadable:${id}`);
     else if (workedSince(o, state.armed.armedAt) && !(o.confirm === 'answered' && o.signaled === true)) reasons.push(`other-unsignaled:${id}`);
   }
   if (reasons.length) return { fire: false, reasons, session: s, block: null };

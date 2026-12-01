@@ -28,7 +28,7 @@ if (!files.length) {
 const failed = [];
 for (const f of files) {
   console.log(`\n=== ${f} ===`);
-  // ファイル単位の timeout。最長の fault.test.js の実測(約 30 秒)に対して余裕を取る
+  // ファイル単位の timeout。最長の fault.test.js の実測(約 60 秒)に対して余裕を取る
   const r = spawnSync(process.execPath, [path.join(__dirname, f)], {
     stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout: 180000, killSignal: 'SIGKILL',
   });

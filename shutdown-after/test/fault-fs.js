@@ -5,17 +5,20 @@
 // 本番コードにテスト用の差し込み口は要らない。
 //
 // 指定: 環境変数 SA_FAULT = {"call": fs の関数名, "nth": n 回目, "match": 引数に含む文字列(省略可),
-//   "kind": "throw" | "kill" | "truncate", "code": throw 時の e.code(既定 EBUSY)}
+//   "kind": "throw" | "kill" | "truncate" | "delay", "code": throw 時の e.code(既定 EBUSY), "ms": delay の待ち時間}
 //   kill     … 本来の処理を実行した直後にプロセスを終わらせる(書き込み直後の電源断・強制終了)
 //   truncate … writeFileSync の中身を半分だけ書いてから終わらせる(書き込み途中の中断)
+//   delay    … 本来の処理を実行した後に ms だけ止まる。複数のフックの読み書きを確実に重ねるためのもので、
+//              node の起動のばらつきに任せると判定の区間が短すぎて競合が起きず、ロックの有無を検出できない
 // SA_FAULT が無ければ何もしない。
 const fs = require('fs');
 
 // 状態ファイルの判定とロックに関わる呼び出し。log.jsonl だけが使う appendFileSync は対象外
 // (記録の失敗は判定に影響させない設計で、state.js の appendLog が握りつぶす)。fault.test.js が
 // 本体の fs 呼び出しとこの一覧を突き合わせ、増えた呼び出しの注入漏れを検出する
-const WRAPPED_CALLS = ['readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync', 'mkdirSync', 'readdirSync', 'statSync'];
+const WRAPPED_CALLS = ['readFileSync', 'writeFileSync', 'renameSync', 'linkSync', 'unlinkSync', 'mkdirSync', 'readdirSync', 'statSync'];
 const EXEMPT_CALLS = ['appendFileSync'];
+const HIT_MARK = 'SA_FAULT_HIT';
 
 if (process.env.SA_FAULT) {
   const spec = JSON.parse(process.env.SA_FAULT);
@@ -24,6 +27,10 @@ if (process.env.SA_FAULT) {
   fs[spec.call] = function (...args) {
     if (spec.match !== undefined && !args.some((a) => typeof a === 'string' && a.includes(spec.match))) return orig.apply(fs, args);
     if (++count !== spec.nth) return orig.apply(fs, args);
+    // 注入が当たった印。テストはこれが無ければ n 回目の呼び出しが無かったとみなし、それより大きい n を打ち切る
+    // (呼び出しの並びは注入の前までは決定的なので、当たらなかった n より先も当たらない)。kill で直後に
+    // 終わっても失われないよう、Windows のパイプで非同期になる process.stderr ではなく writeSync で書く
+    fs.writeSync(2, `${HIT_MARK}\n`);
     if (spec.kind === 'throw') {
       const e = new Error(`SA_FAULT: ${spec.call} に ${spec.code || 'EBUSY'} を注入`);
       e.code = spec.code || 'EBUSY';
@@ -34,9 +41,10 @@ if (process.env.SA_FAULT) {
       process.exit(137);
     }
     const result = orig.apply(fs, args);
+    if (spec.kind === 'delay') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, spec.ms);
     if (spec.kind === 'kill' || spec.kind === 'truncate') process.exit(137);
     return result;
   };
 }
 
-module.exports = { WRAPPED_CALLS, EXEMPT_CALLS };
+module.exports = { WRAPPED_CALLS, EXEMPT_CALLS, HIT_MARK };

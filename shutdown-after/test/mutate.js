@@ -92,6 +92,11 @@ const MANUAL = [
   ['state.js', "v === undefined || v === UNREADABLE ? { status: 'unreadable' } : v;", "v === UNREADABLE ? { status: 'unreadable' } : v;\n    if (v === undefined) delete sessions[name.slice(0, -5)];", '列挙後に読めない記録を飛ばす'],
   ['state.js', "const armed = armedRaw === UNREADABLE ? {} :", "const armed = armedRaw === UNREADABLE ? null :", '壊れた予約を「予約なし」とみなす'],
   ['hook.js', 'const fired = r.fire && state.consumeArm(dir, st.armed.armedAt);', 'const fired = r.fire;', '予約を消費せずに発動する'],
+  ['hook.js', 'state.loadOwn(dir, input.session_id)', 'state.load(dir)', '作業中の記録を書くイベントでも全体を読む(他の記録が読めないと書き損ねる)'],
+  ['state.js', '  for (let i = 0; i < WRITE_TRIES; i++) {', '  return writeJson(file, record);\n  for (let i = 0; i < WRITE_TRIES; i++) {', '自分の記録の書き込みを 1 回で諦める(前回の合図が残る)'],
+  ['state.js', 'fs.linkSync(taken, armedFile)', 'fs.renameSync(taken, armedFile)', '消費しかけた予約を戻すとき新しい予約を上書きする'],
+  ['cli.js', "if (!force && (s.status === 'waiting' || s.status === 'paused')) {", 'if (false) {', 'waiting / paused を経過時間だけで forget させる'],
+  ['cli.js', '  const lock = state.acquireLock(dir);\n  try {\n    return fn();', '  const lock = null;\n  try {\n    return fn();', '予約の書き換えでロックを取らない'],
 ];
 
 function copyTree(src, dst) {

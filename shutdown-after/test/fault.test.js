@@ -11,13 +11,15 @@ const path = require('path');
 const { SIGNAL } = require('../decide');
 const { makeHarness } = require('./harness');
 const { makeSandbox, ev, ROOT } = require('./sandbox');
-const { WRAPPED_CALLS, EXEMPT_CALLS } = require('./fault-fs');
+const { WRAPPED_CALLS, EXEMPT_CALLS, HIT_MARK } = require('./fault-fs');
 
 const { check, report } = makeHarness();
 const sb = makeSandbox('fault');
 // NODE_OPTIONS の二重引用符の中では \ がエスケープとして食われるので / に揃える(空白を含むパスのために引用符は残す)
 const NODE_OPTIONS = `--require "${path.join(__dirname, 'fault-fs.js').replace(/\\/g, '/')}"`;
-const MAX_NTH = 6;
+// 注入が当たらなくなった n で打ち切るので、上限は網羅の保証のための天井。ここまで当たり続けたら失敗にする
+const MAX_NTH = 20;
+const capped = [];
 
 // 各シナリオ: setup で状態を作り、event をフックに流す。fire は故障が無いときに発動するか
 function setupArmed() {
@@ -88,7 +90,7 @@ let injected = 0;
 const failures = [];
 for (const [name, sc] of Object.entries(SCENARIOS)) {
   for (const call of WRAPPED_CALLS) {
-    for (let nth = 1; nth <= MAX_NTH; nth++) {
+    for (let nth = 1, hit = true; nth <= MAX_NTH && hit; nth++) {
       const variants = call === 'writeFileSync' ? [...kinds, { kind: 'truncate' }] : kinds;
       for (const k of variants) {
         sb.reset();
@@ -98,6 +100,9 @@ for (const [name, sc] of Object.entries(SCENARIOS)) {
         const fault = { call, nth, match: '.shutdown-after', ...k };
         const label = `${name} ${JSON.stringify(fault)}`;
         const r = hookWithFault(sc.event, fault);
+        // n 回目の呼び出しが無かった(注入が当たらなかった)なら、残りの種類も大きい n も同じなので打ち切る
+        if (!r.stderr.includes(HIT_MARK)) { hit = false; break; }
+        if (nth === MAX_NTH) capped.push(label);
         injected++;
         const fires = sb.fires();
         if (!(r.status === 0 || (r.status === 137 && k.kind !== 'throw'))) failures.push(`${label}: 終了コード ${r.status} ${r.stderr}`);
@@ -113,15 +118,62 @@ for (const [name, sc] of Object.entries(SCENARIOS)) {
     }
   }
 }
+if (capped.length) failures.push(`MAX_NTH まで注入が当たり続けた(呼び出しを網羅できていない): ${capped.join(', ')}`);
 check(`${injected} 通りの故障で規則を破らない`, failures.length === 0, failures.slice(0, 10).join('\n'));
+
+// 作業中の記録を書くイベント(UserPromptSubmit・PreToolUse)の故障。上の SCENARIOS は Stop にしか故障を入れないので、
+// 「A が合図済みで止まった後に新しい作業を始めたが、その記録を書き損ねた」まま B が合図する経路を別に見る。
+// 書き損ねると A の前回の「合図あり」が残り、A の作業中に B の合図で発動する(レビューで実行して確認された穴)。
+// 故障は例外だけを入れる。フックの強制終了(タイムアウト)で書き損ねるのは H2 で、次のツール呼び出しの
+// PreToolUse で拾う設計(docs/shutdown-after.md「見落としの分析」)
+{
+  const busyEvents = {
+    UserPromptSubmit: ev.prompt('A'),
+    PreToolUse: { hook_event_name: 'PreToolUse', session_id: 'A', tool_name: 'Bash', tool_input: { command: 'x' } },
+  };
+  const setup = () => {
+    const now = setupArmed();
+    sb.writeRaw('sessions/A.json', JSON.stringify({ status: 'idle', confirm: 'answered', signaled: true, lastStopAt: now - 1000, updatedAt: now - 1000 }));
+    sb.writeRaw('sessions/B.json', JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: now - 1000, updatedAt: now - 1000 }));
+  };
+  // 前提: 故障が無ければ、A の作業開始で B の合図は発動しない(A が作業を始めなければ発動する)
+  sb.reset();
+  setup();
+  hookWithFault(ev.stop('B', SIGNAL), null);
+  check('前提: A が合図済みのままなら B の合図で発動する', sb.fires() === 1);
+  const busyFailures = [];
+  let busyInjected = 0;
+  for (const [name, event] of Object.entries(busyEvents)) {
+    for (const call of WRAPPED_CALLS) {
+      for (let nth = 1, hit = true; nth <= MAX_NTH && hit; nth++) {
+        for (const code of ['EBUSY', 'EPERM', 'ENOENT']) {
+          sb.reset();
+          setup();
+          const fault = { call, nth, match: '.shutdown-after', kind: 'throw', code };
+          const r = hookWithFault(event, fault);
+          if (!r.stderr.includes(HIT_MARK)) { hit = false; break; }
+          hookWithFault(ev.stop('B', SIGNAL), null);
+          busyInjected++;
+          const label = `${name} ${JSON.stringify(fault)}`;
+          if (nth === MAX_NTH) busyFailures.push(`${label}: MAX_NTH まで注入が当たり続けた(呼び出しを網羅できていない)`);
+          if (r.status !== 0 || r.stdout !== '') busyFailures.push(`${label}: 終了コード ${r.status} 出力 ${r.stdout} ${r.stderr}`);
+          if (sb.fires() !== 0) busyFailures.push(`${label}: A の作業中に B の合図で発動した`);
+        }
+      }
+    }
+  }
+  check(`作業中の記録を書くイベントへの ${busyInjected} 通りの故障の後も、他のセッションの合図で発動しない`, busyFailures.length === 0, busyFailures.slice(0, 10).join('\n'));
+}
 
 // 故障を差し込んだ結果、発動しなくなるケースがあること(注入が実際に効いている確認)。
 // 予約の読み取りを壊せば shouldFire でも発動しない
 {
   sb.reset();
   SCENARIOS.shouldFire.setup();
-  hookWithFault(SCENARIOS.shouldFire.event, { call: 'readFileSync', nth: 1, match: 'armed.json', kind: 'throw', code: 'EBUSY' });
+  const r = hookWithFault(SCENARIOS.shouldFire.event, { call: 'readFileSync', nth: 1, match: 'armed.json', kind: 'throw', code: 'EBUSY' });
   check('注入が効いている: armed.json の読み取り失敗で発動しない', sb.fires() === 0 && sb.log().some((e) => e.reasons && e.reasons.includes('arm-invalid')));
+  // 印が出なくなると上のループはすべて最初の n で打ち切られ、検査 0 件のまま PASS する。それを防ぐ
+  check('注入が当たったときに印が出る(打ち切りの判定が空回りしていない)', r.stderr.includes(HIT_MARK) && injected > 100, `injected=${injected}`);
 }
 
 // 本体の fs 呼び出しが注入の対象か対象外の一覧に入っているか(呼び出しを足したときの注入漏れを防ぐ)
