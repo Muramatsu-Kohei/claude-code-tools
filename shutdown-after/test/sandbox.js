@@ -16,7 +16,8 @@ function makeSandbox(name) {
   function spawn(script, args, input, extraEnv = {}) {
     const r = spawnSync(process.execPath, [path.join(ROOT, script), ...args], {
       input: input === undefined ? '' : input,
-      env: { ...process.env, USERPROFILE: home, HOME: home, ...extraEnv },
+      // entrypoint は対話起動に揃える(テストを claude -p から走らせても headless 扱いにならないように)
+      env: { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CODE_ENTRYPOINT: 'cli', ...extraEnv },
       encoding: 'utf8',
       windowsHide: true,
       timeout: 30000,

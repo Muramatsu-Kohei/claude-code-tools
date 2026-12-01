@@ -201,6 +201,51 @@ const sb = makeSandbox('hook');
   check('HOME が無い: 何もせず終了 0', noHome.status === 0 && noHome.stdout === '', JSON.stringify(noHome));
 }
 
+// --- 確認中のまま止まったセッション・headless・プロトタイプを書き換える名前・読めない sessions/ ---
+{
+  const now = Date.now();
+  const confirming = { status: 'idle', confirm: 'requested', signaled: false, lastStopAt: now - 3 * 3600000, updatedAt: now - 3 * 3600000 };
+  sb.reset();
+  sb.cli();
+  sb.writeRaw('sessions/C.json', JSON.stringify(confirming));
+  const st = sb.cli('status').stdout;
+  check('status: 確認中のまま止まったセッション(idle と表示)にも forget の案内を出す', /C\s+idle/.test(st) && st.includes('確認中 / unreadable が残っている間は発動しない'), st);
+  const fc = sb.cli('forget', 'C');
+  check('forget: 確認への返事の途中のセッションは、古くても --force なしでは断る', fc.status === 1 && fc.stderr.includes('--force') && sb.readJson('sessions/C.json') !== undefined, JSON.stringify(fc));
+
+  // headless(claude -p)の Stop には確認の block を返さず、記録は残して他のセッションの発動を止める
+  sb.reset();
+  sb.cli();
+  const headless = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' };
+  sb.hook(ev.prompt('H'), headless);
+  const hs = sb.hook(ev.stop('H', '要約です'), headless);
+  check('headless の Stop: 確認を求めない(出力なし)', hs.status === 0 && hs.stdout === '' && sb.readJson('sessions/H.json').status === 'idle', JSON.stringify(hs));
+  sb.writeRaw('sessions/A.json', JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: Date.now(), updatedAt: Date.now() }));
+  sb.hook(ev.stop('A', SIGNAL));
+  check('headless のセッションが残っている間は、他のセッションの合図で発動しない', sb.fires() === 0 && sb.log().some((e) => e.reasons && e.reasons.includes('other-unsignaled:H')));
+  sb.hook(ev.end('H'), headless);
+  sb.writeRaw('sessions/A.json', JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: Date.now(), updatedAt: Date.now() }));
+  sb.hook(ev.stop('A', SIGNAL));
+  check('headless のセッションが終わった(SessionEnd)後は発動する', sb.fires() === 1);
+  check('対話の entrypoint(cli)は headless 扱いしない', (() => { sb.reset(); sb.cli(); sb.hook(ev.prompt('I'), { CLAUDE_CODE_ENTRYPOINT: 'cli' }); return sb.hook(ev.stop('I', 'x'), { CLAUDE_CODE_ENTRYPOINT: 'cli' }).stdout.includes('decision'); })());
+
+  // __proto__.json はプレーンなオブジェクトに詰めると自分のプロパティにならず、走査から消える
+  sb.reset();
+  sb.cli();
+  sb.writeRaw('sessions/__proto__.json', JSON.stringify({ status: 'busy', updatedAt: Date.now() }));
+  sb.writeRaw('sessions/A.json', JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: Date.now(), updatedAt: Date.now() }));
+  sb.hook(ev.stop('A', SIGNAL));
+  check('__proto__ という ID の busy の記録も発動を止める', sb.fires() === 0 && sb.log().some((e) => e.reasons && e.reasons.includes('other-busy:__proto__')));
+
+  // sessions/ が読めなくても(ここではディレクトリでなくファイル)、取り消しは必ず行う
+  sb.reset();
+  sb.cli();
+  fs.rmSync(path.join(sb.dir, 'sessions'), { recursive: true, force: true });
+  sb.writeRaw('sessions', 'not a directory');
+  const bc = sb.cli('cancel');
+  check('sessions/ が読めなくても cancel は予約を消す', bc.status === 0 && sb.readJson('armed.json') === undefined && bc.stdout.includes('取り消した'), JSON.stringify(bc));
+}
+
 // --- ロック: 握られていれば発動だけを諦め、異常終了の残骸なら奪う ---
 {
   const prepare = () => {
@@ -216,7 +261,7 @@ const sb = makeSandbox('hook');
   check('他人のロックは消さない', fs.readFileSync(path.join(sb.dir, 'lock'), 'utf8') === 'someone-else');
   prepare();
   sb.writeRaw('lock', 'crashed');
-  const old = new Date(Date.now() - 10000);
+  const old = new Date(Date.now() - 30000);
   fs.utimesSync(path.join(sb.dir, 'lock'), old, old);
   sb.hook(ev.stop('A', SIGNAL));
   check('古いロック(異常終了の残骸)は奪って発動し、自分のロックは手放す', sb.fires() === 1 && !fs.existsSync(path.join(sb.dir, 'lock')));
@@ -242,7 +287,7 @@ const sb = makeSandbox('hook');
     const now = Date.now();
     for (const id of ids) sb.writeRaw(`sessions/${id}.json`, JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: now, updatedAt: now }));
     return Promise.all(ids.map((id) => new Promise((resolve) => {
-      const p = spawn(process.execPath, [path.join(__dirname, '..', 'hook.js')], { env: { ...process.env, USERPROFILE: sb.home, HOME: sb.home, ...delayEnv }, windowsHide: true });
+      const p = spawn(process.execPath, [path.join(__dirname, '..', 'hook.js')], { env: { ...process.env, USERPROFILE: sb.home, HOME: sb.home, CLAUDE_CODE_ENTRYPOINT: 'cli', ...delayEnv }, windowsHide: true });
       p.on('close', resolve);
       p.stdin.end(JSON.stringify(ev.stop(id, SIGNAL)));
     }))).then(() => sb.fires());

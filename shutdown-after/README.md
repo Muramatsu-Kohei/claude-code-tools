@@ -57,7 +57,9 @@ A も終わって合図した時点で落ちる。
 | 権限の承認待ち | ターンが終わっていないので `busy`(実機で確認する項目) |
 | Claude が質問して止まった・確認への応答が合図と違う | 答えると次の Stop で改めて確認する |
 | 背景の作業・定時タスクが残る Stop | 再開して終わったら改めて確認する |
-| 合図の後にもう一度 Stop が来た(他のフックで作業が続いたなど) | 合図は古いので使わない |
+| 合図の後にもう一度 Stop が来た(他のフックで作業が続いたなど) | 合図は古いので使わない(ただし合図を受けたその Stop では発動しうる。下の「見えない作業」) |
+| 確認への返事の途中で Esc で中断したまま離れた | `idle`・確認中のまま。**以後は落ちない**。`status` で見つけて `forget --force` で消す |
+| headless 実行(`claude -p`。自作ツールの要約など) | 確認は求めず、`SessionEnd` で記録が消えるまで発動を止める。強制終了で記録が残ったら `forget` で消す |
 | 他のセッションの記録が読めない | `unreadable` として止める |
 | Stop の入力に背景の作業の欄が無い(古い版) | 残っているとみなす |
 | Esc で中断したまま離れた | Stop が来ないので `busy` のまま。**以後は落ちない**。`status` で見つけて `forget` で消す |
@@ -75,6 +77,7 @@ A も終わって合図した時点で落ちる。
 | Claude の外で自分が走らせている作業(別の端末での長い検証・ダウンロードなど) | Claude Code の作業ではない | 予約しない |
 | Claude の早すぎる完了判断・プロンプトインジェクションで出させた合図 | 本物の合図と区別できない | PR 2 で猶予中の通知と取り消しを足す |
 | 消し忘れた予約 | 期限内は有効なので、**PC の前にいても**次に全セッションが終わった時点で発動する | `status` と `forget` が予約の残りを知らせる。使い終わったら `cancel` |
+| 合図を受けた Stop で、別の Stop フック(プラグインなど)が block して作業が続いた | 同じ Stop に並んで走る他のフックの結果は入力に来ない | PR 2 の猶予の終わりに、合図したセッション自身も作業を再開していないかを確かめ直す |
 
 次の場面は試験モードで確かめている途中(結果は設計記録に反映する):
 
@@ -126,7 +129,7 @@ $ shutdown-after status
 | `shutdown-after [--hours N]` | 予約する(既に予約があれば期限を更新)。`N` は 0 より大きく 24 以下、既定 12 |
 | `shutdown-after cancel` | 予約を取り消す |
 | `shutdown-after status` | 予約・セッションの一覧・直近の Stop の判定とその理由を表示する |
-| `shutdown-after forget <session_id> [--force]` | 異常終了して `busy` のまま残ったセッションの記録を消す。30 分以内に更新された `busy` と、経過時間に関係なく `waiting`・`paused` は、まだ作業中かもしれないので `--force` が要る |
+| `shutdown-after forget <session_id> [--force]` | 異常終了して `busy` のまま残ったセッションの記録を消す。`--force` なしで消せるのは、作業中を示さない記録と 30 分より前に更新された `busy` だけ。30 分以内の `busy`・更新時刻が欠けた `busy`・`waiting`・`paused`・確認中・`unreadable` は、まだ作業中かもしれないので `--force` が要る |
 
 Claude Code の中からは `! shutdown-after` で打つ。
 
@@ -136,7 +139,7 @@ Claude Code の中からは `! shutdown-after` で打つ。
 | --- | --- |
 | `armed.json` | 予約時刻・期限・電源操作の種類。発動した時点で消す |
 | `sessions/<session_id>.json` | 状態、更新時刻、最後の Stop の時刻、確認の往復の段階(`none` / `requested` / `answered`)と合図の有無 |
-| `lock` | Stop の判定を 1 本ずつにするロック。ミリ秒単位で消える。3 秒より古いものは異常終了の残骸として奪う |
+| `lock` | Stop の判定を 1 本ずつにするロック。ミリ秒単位で消える。10 秒(フックの timeout より長い)より古いものは異常終了の残骸として奪う |
 | `log.jsonl` | 判定と理由。応答の本文は残さない。1 MB を超えたら `log.jsonl.1` に回す |
 
 `log.jsonl` の `reasons` が「なぜ発動した/しなかったか」。主なもの:
@@ -147,7 +150,8 @@ Claude Code の中からは `! shutdown-after` で打つ。
 | `background-tasks` / `session-crons` | 背景の作業が残っている(`waiting` にした)。`-missing` は入力に欄が無かった |
 | `confirm-requested` | 完了の確認を求めた(Claude に `block` を返した) |
 | `no-signal` / `already-answered` | 確認への応答が合図でなかった / 確認の応答の後にもう一度 Stop が来た |
-| `other-busy:<id>` / `other-waiting:<id>` / `other-paused:<id>` / `other-unreadable:<id>` / `other-unsignaled:<id>` | ほかのセッションが止めている |
+| `other-busy:<id>` / `other-waiting:<id>` / `other-paused:<id>` / `other-confirming:<id>` / `other-unreadable:<id>` / `other-unsignaled:<id>` | ほかのセッションが止めている(`confirming` は確認への返事の途中) |
+| `headless` | headless 実行(`claude -p`)の Stop なので確認を求めず、発動もしない |
 | `lock-unavailable` | 他の判定がロックを握っていて取れなかったので、発動だけを諦めた |
 | `all-conditions-met` | 発動した(試験モードでは直後に `would-fire` を記録) |
 
@@ -173,7 +177,7 @@ $ node test/mutate.js         # 変異テスト(数分。判定を変えたら�
 
 | ファイル | 内容 |
 | --- | --- |
-| `decide.test.js` | 発動条件の各要素の総当たり(約 7 万通り)を、実装とは別に書いた正解の式と突き合わせる |
+| `decide.test.js` | 発動条件の各要素の総当たり(約 15 万通り)を、実装とは別に書いた正解の式と突き合わせる |
 | `invariants.test.js` | 複数セッションのイベント列(ツール呼び出しを含む)を乱数で作り(`SEED` で再現)、イベントの履歴だけから組み立てた正解と規則を毎手検査する |
 | `hook.test.js` | `hook.js` / `cli.js` を子プロセスで動かす端から端の確認。同時の合図・予約の消費を複数プロセスで同時に叩く検査を含む |
 | `fault.test.js` | 状態ファイルの読み書きの 1 回ごとに失敗(例外・強制終了・書き込み途中の中断)を差し込み、どこで失敗しても規則を破らないことを確かめる |

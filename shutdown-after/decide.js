@@ -46,6 +46,23 @@ function workedSince(s, armedAt) {
   return s.status !== 'idle' || (isTime(s.lastStopAt) && s.lastStopAt >= armedAt);
 }
 
+// セッションの記録が、予約の前後に関係なく「作業中(またはそう扱うべき)」を示すなら理由を、そうでなければ null を返す。
+// 発動の判定(onStop)と、CLI の forget の歯止め・status の案内が同じ基準を使うためにここに置く。別々に書くと、
+// 判定に足した条件が forget に伝わらず、作業中の記録を --force なしで消せる穴が繰り返し出た。
+// 欠けた・壊れた値はすべて「作業中」側に倒す
+function activeReason(o) {
+  if (!o || typeof o !== 'object') return 'unreadable';
+  // 読めなかった記録(state.js が status: 'unreadable' を入れる)と、busy / paused / waiting
+  if (o.status !== 'idle') return `${typeof o.status === 'string' && o.status ? o.status : 'unreadable'}`;
+  // idle の記録は Stop が必ず lastStopAt と一緒に書く。欠けた・数値でない記録は一部だけ壊れたもので、
+  // 予約後に作業したかが分からない(workedSince に渡すと「作業していない」に倒れて素通しする)
+  if (!isTime(o.lastStopAt)) return 'unreadable';
+  // 確認を求めた直後のセッションは、返事を書いている最中(= ターンの途中)。予約し直しで armedAt が
+  // lastStopAt より後になっても、workedSince の「予約後に作業していない」に流さない
+  if (o.confirm === 'requested') return 'confirming';
+  return null;
+}
+
 // 自分の前回の記録のうち、次の記録に引き継ぐ欄だけを既知の形に揃える。壊れていたら初期状態として扱う
 // (確認中には決して倒さない)。status と signaled はイベントごとに決め直すので引き継がない
 function sanitize(raw) {
@@ -119,6 +136,12 @@ function onStop(state, sessions, event, prev, now) {
   }
   if (armErr) return { fire: false, reasons: [armErr], session: s, block: null };
 
+  // headless 実行(claude -p。自作ツールの要約や ping など)には確認を求めない。block を返すと 1 ターン制限の
+  // 実行が失敗するか、出力が合図の文字列に置き換わる。記録は普通に残すので、他のセッションからは
+  // 「予約後に作業して合図していない」に見え、SessionEnd で消えるまで発動を止める側に数えられる。
+  // 自分で発動しないのは、合図を返す相手(人の依頼を受けた対話のターン)ではないため
+  if (event.headless === true) return { fire: false, reasons: ['headless'], session: { ...s, confirm: 'none' }, block: null };
+
   if (s.confirm === 'none') {
     return { fire: false, reasons: ['confirm-requested'], session: { ...s, confirm: 'requested' }, block: CONFIRM_PROMPT };
   }
@@ -128,14 +151,8 @@ function onStop(state, sessions, event, prev, now) {
   for (const [id, raw] of Object.entries(sessions)) {
     if (id === event.sessionId) continue;
     const o = raw && typeof raw === 'object' ? raw : {};
-    // 読めなかった記録(state.js が status: 'unreadable' を入れる)もここで止まる
-    if (o.status !== 'idle') reasons.push(`other-${o.status || 'unreadable'}:${id}`);
-    // idle の記録は Stop が必ず lastStopAt と一緒に書く。欠けた・数値でない記録は一部だけ壊れたもので、
-    // 予約後に作業したかが分からない。workedSince に渡すと「作業していない」に倒れて素通しするので、ここで止める
-    else if (!isTime(o.lastStopAt)) reasons.push(`other-unreadable:${id}`);
-    // 確認を求めた直後のセッションは、返事を書いている最中(= ターンの途中)。予約し直しで armedAt が
-    // lastStopAt より後になると workedSince は「予約後に作業していない」と見るので、その前に止める
-    else if (o.confirm === 'requested') reasons.push(`other-confirming:${id}`);
+    const active = activeReason(o);
+    if (active) reasons.push(`other-${active}:${id}`);
     else if (workedSince(o, state.armed.armedAt) && !(o.confirm === 'answered' && o.signaled === true)) reasons.push(`other-unsignaled:${id}`);
   }
   if (reasons.length) return { fire: false, reasons, session: s, block: null };
@@ -148,4 +165,4 @@ function pendingWork(list, name) {
   return null;
 }
 
-module.exports = { decide, armProblem, SIGNAL, CONFIRM_PROMPT, MAX_ARM_MS, validSessionId };
+module.exports = { decide, armProblem, activeReason, SIGNAL, CONFIRM_PROMPT, MAX_ARM_MS, validSessionId };

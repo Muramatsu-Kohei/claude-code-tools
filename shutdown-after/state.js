@@ -63,7 +63,9 @@ function load(dir) {
   const p = paths(dir);
   const armedRaw = readJson(p.armed);
   const armed = armedRaw === UNREADABLE ? {} : armedRaw === undefined ? null : armedRaw;
-  const sessions = {};
+  // プロトタイプの無いオブジェクトに詰める。`__proto__.json` のような記録が自分のプロパティにならず
+  // Object.entries から消える(= 作業中の記録が見えなくなる)のを防ぐ
+  const sessions = Object.create(null);
   let names = [];
   try {
     names = fs.readdirSync(p.sessions);
@@ -87,7 +89,9 @@ function load(dir) {
 // 「合図あり」が残り、作業中なのに他のセッションの完了で発動しうる)。id はファイル名になるので、
 // 形の確かでないものは読まない(decide が bad-event で弾き、何も書かない)
 function loadOwn(dir, id) {
-  const sessions = {};
+  // プロトタイプの無いオブジェクトに詰める。`__proto__.json` のような記録が自分のプロパティにならず
+  // Object.entries から消える(= 作業中の記録が見えなくなる)のを防ぐ
+  const sessions = Object.create(null);
   if (validSessionId(id)) {
     const v = readJson(path.join(paths(dir).sessions, `${id}.json`));
     if (v !== undefined) sessions[id] = v === UNREADABLE ? { status: 'unreadable' } : v;
@@ -170,7 +174,9 @@ function restoreArm(taken, armedFile) {
 // 取れなければ null を返し、呼び出し側は発動だけを諦める(作業中の記録は書く。記録を落とす方が危ない)。
 // 保持はミリ秒単位なので、LOCK_STALE_MS を過ぎたロックは異常終了の残骸とみなして奪う。奪い合いが重なると
 // 2 つが同時に持ちうるが、そのときはロックが無いのと同じで、予約の消費(consumeArm)が二重の発動を防ぐ
-const LOCK_STALE_MS = 3000;
+// フックの timeout(hooks-snippet.json の 5 秒)より長くする。短いと、遅いディスクやウイルス対策で 5 秒近く
+// 動いている Stop フックのロックを残骸として奪え、奪った cancel は「間に合わなかった可能性」を出せない
+const LOCK_STALE_MS = 10000;
 const LOCK_WAIT_MS = 1000;
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 

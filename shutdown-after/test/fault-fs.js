@@ -22,7 +22,8 @@ const EXEMPT_CALLS = ['appendFileSync'];
 const HIT_MARK = 'SA_FAULT_HIT';
 
 // 指定は配列でもよい(複数の故障を重ねる。例: rename を 3 回続けて失敗させ、その後の直接書きを途中で切る)。
-// 同じ関数への指定は重ねて包むので、それぞれが自分の数え方で数える
+// 同じ関数への指定は後のものが外側に包む。外側が注入した呼び出し(throw など)は内側に届かず、内側の回数を
+// 進めない。同じ関数に重ねるときは、内側の nth を「外側が通した呼び出しの何回目か」で書くこと
 function install(spec) {
   let count = 0;
   const orig = fs[spec.call];

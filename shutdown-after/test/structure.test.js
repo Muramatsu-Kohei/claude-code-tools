@@ -19,9 +19,13 @@ const POWER_PATTERNS = [
   /\brundll32\b/i,
   /InitiateSystemShutdown|ExitWindowsEx/i,
   /\bpsshutdown\b/i,
+  /Win32Shutdown/i,
+  /\bwmic\b/i,
 ];
 // プロセスを起動できるもの。電源操作は外部コマンドで行うので、起動の手段ごと power.js に閉じ込める
-const SPAWN_PATTERNS = [/child_process/, /\bprocess\.binding\b/, /\bworker_threads\b/];
+// この検査は文字列一致なので、見える形の混入(うっかり書いた・コピーした)だけを止める。
+// require('child_' + 'process') のような意図的な迂回は防げない(防御線ではなく事故防止)
+const SPAWN_PATTERNS = [/child_process/, /\bprocess\.binding\b/, /\bprocess\.dlopen\b/, /\bworker_threads\b/];
 
 // test/ を除く全ファイルをサブディレクトリまで検査する。拡張子で絞ると、.mjs・.vbs・lib/ の下など
 // 想定外の形式や場所に置いたコードが素通りする。除くのは文章(.md)とライセンスだけで、未知の拡張子も検査に入る

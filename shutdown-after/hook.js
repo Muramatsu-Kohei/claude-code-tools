@@ -46,6 +46,9 @@ function decideAndWrite(dir, input, locked) {
     backgroundTasks: input.background_tasks,
     sessionCrons: input.session_crons,
     lastAssistantMessage: input.last_assistant_message,
+    // claude -p の実行。entrypoint は対話起動で "cli"、-p で "sdk-cli" になる(claude-worklog の isDisabled と
+    // 同じ判別。-p でもフックが発火することはそちらで実測済み)。将来の対話系の値を弾かないよう sdk/print 系に限る
+    headless: /^(sdk|print)/.test(process.env.CLAUDE_CODE_ENTRYPOINT || ''),
   };
   const r = decide(st, event, now);
   // ロックが取れなければ、他のフックと同時に読んだ状態かもしれないので発動だけを諦める

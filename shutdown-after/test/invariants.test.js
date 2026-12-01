@@ -110,7 +110,10 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
     const r = decide(state, event, now);
     if (r.session === null) delete state.sessions[id];
     else if (r.session !== undefined) state.sessions[id] = r.session;
-    const fired = r.fire && state.armed !== null; // consumeArm 相当(予約が残っているときだけ消費できる)
+    // consumeArm 相当。このモデルでは判定と消費の間に割り込みが無く、decide は有効な予約が無ければ fire を
+    // 返さないので常に r.fire と同じになる。下の「消費済みなのに発動」「発動したのに予約が残る」はその前提の
+    // 確認にとどまり、同時の消費での「予約 1 回につき発動は最大 1 回」は hook.test.js の 8 プロセス同時消費が守る
+    const fired = r.fire && state.armed !== null;
     if (fired) state.armed = null;
     trace.push(`${event.type} ${id}${event.type === 'Stop' ? ` bg=${bgEmptyNow ? 0 : 1} msg=${JSON.stringify(event.lastAssistantMessage)}` : ''} -> fire=${r.fire} block=${r.block !== null} [${r.reasons.join(',')}]`);
 

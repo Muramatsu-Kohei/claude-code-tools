@@ -95,10 +95,15 @@ const MANUAL = [
   ['hook.js', 'state.loadOwn(dir, input.session_id)', 'state.load(dir)', '作業中の記録を書くイベントでも全体を読む(他の記録が読めないと書き損ねる)'],
   ['state.js', '  for (let i = 0; i < WRITE_TRIES; i++) {', '  return writeJson(file, record);\n  for (let i = 0; i < WRITE_TRIES; i++) {', '自分の記録の書き込みを 1 回で諦める(前回の合図が残る)'],
   ['state.js', 'fs.linkSync(taken, armedFile)', 'fs.renameSync(taken, armedFile)', '消費しかけた予約を戻すとき新しい予約を上書きする'],
-  ['cli.js', "if (!force && (s.status === 'waiting' || s.status === 'paused')) {", 'if (false) {', 'waiting / paused を経過時間だけで forget させる'],
+  ['cli.js', 'if (!force && active && !staleBusy) {', "if (!force && active === 'busy' && !staleBusy) {", 'forget の歯止めを busy だけにする(waiting / paused / 確認中 / unreadable を消させる)'],
+  ['cli.js', 'ids.some((id) => activeReason(sessions[id]))', "ids.some((id) => sessions[id].status !== 'idle')", 'status の案内を status だけで決める(確認中のまま止まったセッションに案内しない)'],
+  ['cli.js', 'const v = fs.existsSync(armedFile);', 'const v = state.load(dir).armed !== null;', 'cancel が sessions/ の読み取りの失敗で予約を消さずに終わる'],
+  ['decide.js', 'if (event.headless === true) return', 'if (false) return', 'headless の Stop にも確認を求める'],
+  ['hook.js', "headless: /^(sdk|print)/.test(process.env.CLAUDE_CODE_ENTRYPOINT || ''),", 'headless: false,', 'headless を見分けない'],
+  ['state.js', "  const sessions = Object.create(null);\n  let names", "  const sessions = {};\n  let names", '__proto__ という ID の記録が走査から消える'],
   ['cli.js', '  const lock = state.acquireLock(dir);\n  try {\n    return fn(lock !== null);', '  const lock = null;\n  try {\n    return fn(lock !== null);', '予約の書き換えでロックを取らない'],
   ['state.js', '  fs.writeFileSync(file, JSON.stringify(record, null, 2));\n}', '}', '再試行を使い切ったら直接書かずに諦める(前回の合図が残る)'],
-  ['cli.js', '!(Number.isFinite(s.updatedAt) && now - s.updatedAt >= RECENT_MS)', '(Number.isFinite(s.updatedAt) && now - s.updatedAt < RECENT_MS)', 'updatedAt が欠けた作業中の記録を --force なしで forget させる'],
+  ['cli.js', "const staleBusy = active === 'busy' && Number.isFinite(s.updatedAt) && now - s.updatedAt >= RECENT_MS;", "const staleBusy = active === 'busy' && !(now - s.updatedAt < RECENT_MS);", 'updatedAt が欠けた作業中の記録を --force なしで forget させる'],
 ];
 
 function copyTree(src, dst) {

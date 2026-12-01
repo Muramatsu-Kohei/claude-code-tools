@@ -7,8 +7,9 @@
 //   shutdown-after cancel        予約を取り消す
 //   shutdown-after status        予約・セッション・直近の判定を表示する
 //   shutdown-after forget <id>   異常終了して busy のまま残ったセッションの記録を消す
+const fs = require('fs');
 const state = require('./state');
-const { armProblem, MAX_ARM_MS, validSessionId } = require('./decide');
+const { armProblem, activeReason, MAX_ARM_MS, validSessionId } = require('./decide');
 
 const DEFAULT_HOURS = 12;
 const MAX_HOURS = MAX_ARM_MS / 3600000;
@@ -36,9 +37,12 @@ function arm(dir, args, now) {
 }
 
 function cancel(dir) {
+  // 予約ファイルだけを見る。load は sessions/ の列挙の失敗で投げ、予約を消す前に終わってしまう
+  // (取り消しは発動しない側の操作なので、周りの状態が読めなくても必ず実行する)
   const { had, locked } = withArmLock(dir, (locked) => {
-    const v = state.load(dir).armed !== null;
-    state.removeFile(state.paths(dir).armed);
+    const armedFile = state.paths(dir).armed;
+    const v = fs.existsSync(armedFile);
+    state.removeFile(armedFile);
     return { had: v, locked };
   });
   console.log(had ? '予約を取り消した。' : '予約はなかった。');
@@ -75,8 +79,9 @@ function status(dir, now) {
     const signal = s.confirm === 'answered' ? (s.signaled ? '合図あり' : '合図なし') : s.confirm === 'requested' ? '確認中' : '';
     console.log(`  ${id}  ${s.status}  ${ago(s.updatedAt, now)}  ${signal}`);
   }
-  if (ids.some((id) => sessions[id].status !== 'idle')) {
-    console.log('  busy / paused / waiting / unreadable が残っている間は発動しない。異常終了したセッションなら shutdown-after forget <id> で消す');
+  // 案内の条件も発動の判定と同じ基準にする(確認中のまま止まったセッションは idle と表示されるが発動を止める)
+  if (ids.some((id) => activeReason(sessions[id]))) {
+    console.log('  busy / paused / waiting / 確認中 / unreadable が残っている間は発動しない。異常終了した・確認への返事の途中で中断したまま離れたセッションなら shutdown-after forget <id>(状態によっては --force)で消す');
   }
   const last = state.readLogTail(dir, 50).filter((e) => e.event === 'Stop').pop();
   // log.jsonl は手で直されたり一部が壊れたりしうるので、欄の形を確かめてから使う(ここで投げると、予約の直後の
@@ -100,16 +105,14 @@ function forget(dir, id, force, now) {
   const { armed, sessions } = state.load(dir);
   const s = sessions[id];
   if (!s) return fail(`セッション ${id} の記録はない。`);
-  // waiting(背景の作業・定時タスクが残っている)と paused(上限からの再開待ち)は、Stop の後に updatedAt を
-  // 更新する手段が無く、経過時間では異常終了と区別できない(2 時間のビルドを残したセッションも 30 分で古く見える)。
-  // 経過時間に関係なく --force を求める
-  if (!force && (s.status === 'waiting' || s.status === 'paused')) {
-    return fail(`セッション ${id} は ${s.status} で、背景の作業や再開を待っているかもしれない(経過時間では異常終了と区別できない)。異常終了したと確かめたら --force を付けて消す。`);
-  }
-  // 古いと言い切れるときだけ --force なしで消す。updatedAt が欠けた・数値でない記録(unreadable を含む)は
-  // 経過時間が分からないので --force を求める(欠けたデータを許可側に倒さない)
-  if (!force && s.status !== 'idle' && !(Number.isFinite(s.updatedAt) && now - s.updatedAt >= RECENT_MS)) {
-    return fail(`セッション ${id} は ${s.status} で、最後の更新が ${ago(s.updatedAt, now)}。まだ作業中かもしれない。異常終了したと確かめたら --force を付けて消す。`);
+  // 作業中かどうかは発動の判定と同じ基準(activeReason)で見る。--force なしで消せるのは、作業中を示さない記録と、
+  // 古いと言い切れる busy(異常終了・Esc の残骸)だけ。waiting / paused は Stop の後に updatedAt が更新されず、
+  // confirming は返事の途中、unreadable は中身が分からないので、どれも経過時間では異常終了と区別できない。
+  // updatedAt が欠けた・数値でない busy も古いと言い切れないので --force を求める(欠けたデータを許可側に倒さない)
+  const active = activeReason(s);
+  const staleBusy = active === 'busy' && Number.isFinite(s.updatedAt) && now - s.updatedAt >= RECENT_MS;
+  if (!force && active && !staleBusy) {
+    return fail(`セッション ${id} は ${active}(最後の更新: ${ago(s.updatedAt, now)})で、まだ作業中かもしれない。異常終了した・中断したまま離れたと確かめたら --force を付けて消す。`);
   }
   state.writeSession(dir, id, null);
   console.log(`セッション ${id} の記録を消した。`);

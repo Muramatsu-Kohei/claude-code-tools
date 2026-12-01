@@ -2,7 +2,7 @@
 // decide の総当たり。発動条件の各要素を全組み合わせで回し、実装とは別に書いた単純な正解の式と
 // 突き合わせる(docs/shutdown-after.md「テストの 4 段」の 1 段目)。正解の式は decide.js を見ずに
 // 設計記録の「発動条件」から書いてあるので、decide.js を直すときにここを合わせて直さないこと。
-const { decide, SIGNAL, MAX_ARM_MS } = require('../decide');
+const { decide, activeReason, SIGNAL, MAX_ARM_MS } = require('../decide');
 const { makeHarness, makeRng } = require('./harness');
 
 const { check, report } = makeHarness();
@@ -167,6 +167,20 @@ function goodStopFor(id) {
   check('SessionEnd: 記録を消す(session=null)', !r.fire && r.session === null);
   const u = decide(armedState, { type: 'Notification', sessionId: 's1' }, NOW);
   check('知らないイベント: 何も変えない', !u.fire && u.session === undefined && u.block === null);
+}
+
+// activeReason は CLI(forget・status)からも直接呼ぶので、onStop の前処理に頼らず単体で壊れた値を作業中に倒す
+{
+  const safe = (v) => { try { return activeReason(v); } catch (e) { return `threw: ${e.message}`; } };
+  for (const v of [null, undefined, 'x', 42, true]) {
+    check(`activeReason(${JSON.stringify(v)}): unreadable`, safe(v) === 'unreadable', safe(v));
+  }
+  // オブジェクトでないのに欄を持つ値(関数)も、idle に見せかけて素通しさせない
+  const fn = Object.assign(() => {}, { status: 'idle', lastStopAt: NOW, confirm: 'none' });
+  check('activeReason(欄を持つ関数): unreadable', safe(fn) === 'unreadable', safe(fn));
+  check('activeReason: 正常な idle は null', safe({ status: 'idle', lastStopAt: NOW, confirm: 'answered', signaled: true }) === null);
+  check('activeReason: 確認中は confirming', safe({ status: 'idle', lastStopAt: NOW, confirm: 'requested' }) === 'confirming');
+  check('activeReason: status が文字列でなければ unreadable', safe({ status: 1 }) === 'unreadable');
 }
 
 // 欠けた入力・おかしな時刻・ファイル名にできない ID
