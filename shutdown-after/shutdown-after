@@ -1,0 +1,4 @@
+#!/bin/sh
+# Git Bash 用の入口(Claude Code の `!` コマンドは Git Bash が解釈するので .cmd が使えない)。
+# このフォルダを PATH に入れると `! shutdown-after` で呼べる。
+exec node "$(dirname "$0")/cli.js" "$@"

@@ -1,0 +1,141 @@
+'use strict';
+// 変異テスト(docs/shutdown-after.md「テストの 4 段」の 4 段目)。判定の条件を 1 つずつ外した版を
+// 自動で作ってテストを回し、すべての版でテストが失敗することを確かめる。失敗しない版(生き残った変異)が
+// あれば、その条件はテストで守れていない。
+//
+// 使い方: node test/mutate.js   (数分かかるので test/run.js からは呼ばない。判定を変えたら手で回す)
+//
+// 作り方: shutdown-after/ を test/.tmp/mutants/<番号>/ に丸ごと写し、写した側の 1 か所だけを書き換えて、
+// 写した側のテストを速い順に流す。本体のファイルには触れない。
+//   自動: decide.js の `if (条件) return '...'` / `if (条件) reasons.push(` の行の条件を false にする。
+//         条件が || / && でつながっていれば、各項を 1 つずつ false / true にした版も作る
+//   手書き: 上の形に乗らない判定(合図の比較・確認の往復・予約の消費など)
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+const WORK = path.join(__dirname, '.tmp', 'mutants');
+// 速い順。どれか 1 つでも失敗すれば変異は検出された
+const SUITES = ['decide.test.js', 'invariants.test.js', 'hook.test.js', 'fault.test.js'];
+
+// 括弧の外にある区切り(' || ' / ' && ')で分ける
+function splitTop(expr, sep) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (depth === 0 && expr.startsWith(sep, i)) {
+      parts.push(expr.slice(start, i));
+      start = i + sep.length;
+      i += sep.length - 1;
+    }
+  }
+  parts.push(expr.slice(start));
+  return parts;
+}
+
+function autoMutants(source) {
+  const out = [];
+  const lines = source.split('\n');
+  const re = /^(\s*(?:else )?if \()(.+?)(\) (?:return ['`]|reasons\.push\())/;
+  lines.forEach((line, i) => {
+    const m = line.match(re);
+    if (!m) return;
+    const [, head, cond, tail] = m;
+    const rest = line.slice(m[0].length);
+    const make = (newCond, label) => {
+      const copy = lines.slice();
+      copy[i] = `${head}${newCond}${tail}${rest}`;
+      out.push({ file: 'decide.js', label: `decide.js:${i + 1} ${label}`, apply: () => copy.join('\n') });
+    };
+    make('false', `条件を外す: ${cond}`);
+    for (const [sep, neutral] of [[' || ', 'false'], [' && ', 'true']]) {
+      const parts = splitTop(cond, sep);
+      if (parts.length < 2) continue;
+      parts.forEach((p, k) => {
+        const replaced = parts.map((q, j) => (j === k ? neutral : q)).join(sep);
+        make(replaced, `項を外す: ${p.trim()}`);
+      });
+    }
+  });
+  return out;
+}
+
+// 手書きの変異。from は書き換え前に必ず 1 回だけ現れること(現れなければ変異の定義が古い = 失敗にする)
+const MANUAL = [
+  ['decide.js', "event.lastAssistantMessage.trim() === SIGNAL", 'event.lastAssistantMessage.includes(SIGNAL)', '合図を部分一致にする'],
+  ['decide.js', "event.lastAssistantMessage.trim() === SIGNAL", 'true', '合図を見ない'],
+  ['decide.js', "if (prev.confirm === 'requested') {", 'if (true) {', '確認を求めていなくても応答を合図として数える'],
+  ['decide.js', "if (s.confirm === 'none') {", 'if (false) {', '確認を求めない'],
+  ['decide.js', 'if (armErr) return', 'if (false) return', '予約の有効性を見ない'],
+  ['decide.js', 'if (bgProblem) return', 'if (false) return', '背景の作業を見ない'],
+  ['decide.js', 'if (list.length > 0) return name;', '', '背景の作業が残っていても空とみなす'],
+  ['decide.js', "session: { ...s, confirm: 'none' }, block: null };", 'session: s, block: null };', '背景の作業が残る Stop で確認の往復を初期化しない'],
+  ['decide.js', "if (id === event.sessionId) continue;", "if (true) continue;", '他のセッションを見ない'],
+  ['decide.js', "(isTime(s.lastStopAt) && s.lastStopAt >= armedAt)", 'false', '予約後に作業した idle のセッションを数えない'],
+  ['decide.js', "confirm: CONFIRMS.includes(r.confirm) ? r.confirm : 'none',", 'confirm: r.confirm,', '壊れた確認の状態を初期化しない'],
+  ['decide.js', "/^[A-Za-z0-9_-]{1,128}$/", '/^.{1,200}$/', 'セッション ID の形を確かめない'],
+  ['decide.js', "case 'UserPromptSubmit':\n      return result(['busy'], { ...prev, status: 'busy', updatedAt: now, confirm: 'none', signaled: false });", "case 'UserPromptSubmit':\n      return result(['busy'], { ...prev, status: 'busy', updatedAt: now, signaled: false });", '新しい入力で確認の往復を初期化しない'],
+  ['decide.js', "return result(['paused'], { ...prev, status: 'paused',", "return result(['paused'], { ...prev, status: 'idle',", '上限待ちを止める側に数えない'],
+  ['state.js', 'v.armedAt !== expectedArmedAt', 'false', '消費する予約が判定に使ったものか確かめない'],
+  ['state.js', "v === undefined || v === UNREADABLE ? { status: 'unreadable' } : v;", "v === UNREADABLE ? { status: 'unreadable' } : v;\n    if (v === undefined) delete sessions[name.slice(0, -5)];", '列挙後に読めない記録を飛ばす'],
+  ['state.js', "const armed = armedRaw === UNREADABLE ? {} :", "const armed = armedRaw === UNREADABLE ? null :", '壊れた予約を「予約なし」とみなす'],
+  ['hook.js', 'const fired = r.fire && state.consumeArm(dir, st.armed.armedAt);', 'const fired = r.fire;', '予約を消費せずに発動する'],
+];
+
+function copyTree(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+    if (e.name === '.tmp') continue;
+    const s = path.join(src, e.name);
+    const d = path.join(dst, e.name);
+    if (e.isDirectory()) copyTree(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+
+function main() {
+  fs.rmSync(WORK, { recursive: true, force: true });
+  const mutants = autoMutants(fs.readFileSync(path.join(ROOT, 'decide.js'), 'utf8'));
+  const autoCount = mutants.length;
+  let broken = 0;
+  for (const [file, from, to, label] of MANUAL) {
+    const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    if (src.split(from).length !== 2) {
+      console.log(`  FAIL 変異の定義が古い(${file} に 1 回だけ現れない): ${from}`);
+      broken++;
+      continue;
+    }
+    mutants.push({ file, label: `${file} ${label}`, apply: () => src.replace(from, to) });
+  }
+  // 自動の変異が極端に減ったら、正規表現が decide.js の書き方とずれた(=変異テストが空回りしている)。
+  // 2026-12 時点で 13 件。禁止条件を減らしたときはここも下げる
+  if (autoCount < 12) {
+    console.log(`  FAIL 自動の変異が ${autoCount} 件しか作れない。decide.js の禁止条件の書き方と test/mutate.js の正規表現がずれている`);
+    broken++;
+  }
+
+  const survivors = [];
+  mutants.forEach((m, i) => {
+    const dir = path.join(WORK, String(i));
+    copyTree(ROOT, dir);
+    fs.writeFileSync(path.join(dir, m.file), m.apply());
+    let killedBy = null;
+    for (const suite of SUITES) {
+      const r = spawnSync(process.execPath, [path.join(dir, 'test', suite)], { encoding: 'utf8', windowsHide: true, timeout: 300000 });
+      if (r.status !== 0) { killedBy = suite; break; }
+    }
+    console.log(`  ${killedBy ? 'PASS' : 'FAIL'} ${m.label}${killedBy ? `(${killedBy} が検出)` : ' — どのテストも失敗しない'}`);
+    if (!killedBy) survivors.push(m.label);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  console.log(`\n  変異 ${mutants.length} 件(自動 ${autoCount} / 手書き ${mutants.length - autoCount}): 検出 ${mutants.length - survivors.length} / 生存 ${survivors.length}`);
+  if (survivors.length || broken) process.exitCode = 1;
+}
+
+main();

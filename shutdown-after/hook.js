@@ -1,0 +1,65 @@
+'use strict';
+// UserPromptSubmit / Stop / StopFailure / SessionEnd の共通フック。どのイベントかは入力の
+// hook_event_name で見る。「状態を読む → decide → 結果を書く」だけの薄い層で、判定は decide.js に置く。
+//
+// 倒し方: 例外はすべて握りつぶして何も出力せずに終わる(= 発動しない、Claude も止めない)。
+// フックの失敗で Claude の作業を止めないことと、壊れた状態で発動しないことの両方を満たすため。
+// 出力するのは完了の確認(Stop の decision: "block")だけで、それ以外は会話に何も足さない。
+const fs = require('fs');
+const { decide } = require('./decide');
+const state = require('./state');
+const power = require('./power');
+
+function readInput() {
+  if (process.stdin.isTTY) return null;
+  try {
+    const v = JSON.parse(fs.readFileSync(0, 'utf8'));
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function main(dir) {
+  const input = readInput();
+  if (!input) return;
+  const now = Date.now();
+  const st = state.load(dir);
+  const event = {
+    type: input.hook_event_name,
+    sessionId: input.session_id,
+    backgroundTasks: input.background_tasks,
+    sessionCrons: input.session_crons,
+    lastAssistantMessage: input.last_assistant_message,
+  };
+  const r = decide(st, event, now);
+  // 自分のセッションの記録を先に書く。ここで失敗したら投げて発動に進まない
+  if (r.session !== undefined) state.writeSession(dir, event.sessionId, r.session);
+  const fired = r.fire && state.consumeArm(dir, st.armed.armedAt);
+  // 「実機で確かめること」の材料。応答の本文は記録しない(会話の中身をログに残さない)。
+  // 背景の作業は欄の有無と件数だけを残す(欄が来るかどうか自体を確かめたい)
+  const count = (v) => (Array.isArray(v) ? v.length : typeof v);
+  state.appendLog(dir, {
+    event: event.type,
+    session: event.sessionId,
+    fire: r.fire,
+    fired,
+    reasons: r.reasons,
+    ...(event.type === 'Stop' && {
+      backgroundTasks: count(event.backgroundTasks),
+      sessionCrons: count(event.sessionCrons),
+      stopHookActive: input.stop_hook_active,
+      blocked: r.block !== null,
+    }),
+  });
+  if (fired) power.execute(st.armed, (entry) => state.appendLog(dir, entry));
+  if (r.block) process.stdout.write(JSON.stringify({ decision: 'block', reason: r.block }));
+}
+
+let dir = null;
+try {
+  dir = state.baseDir();
+  main(dir);
+} catch (e) {
+  if (dir) state.appendLog(dir, { type: 'error', message: String(e && e.message) });
+}

@@ -8,6 +8,7 @@ Claude Code の運用を補助する自作ツール群。各ツールは独立�
 | [claude-statusline](claude-statusline/) | コンテキスト使用率・セッションコスト・プラン利用枠を 1 行に収めて常時表示するステータスライン(Node.js 標準機能のみ、依存なし) |
 | [claude-window-keeper](claude-window-keeper/) | 5 時間ごとの利用上限ウィンドウの開始時刻を固定し、リセット時刻を予測できるようにする(PowerShell + タスクスケジューラ) |
 | [claude-worklog](claude-worklog/) | セッションごとの作業記録を自動で溜め、次のセッションに引き継ぐ。`/wrap` `/finish` と SessionStart/SessionEnd フック(Node.js 標準機能のみ、依存なし) |
+| [shutdown-after](shutdown-after/) | 予約しておくと、全セッションの作業が終わったところで PC をシャットダウンする。完了は Stop フックで Claude に確認して判定し、迷ったら落とさない側に倒す。現在は試験モード(判定を記録するだけで電源は操作しない)(Node.js 標準機能のみ、依存なし) |
 | [usage-tracker](usage-tracker/) | 5 時間枠と週次枠の使用率を statusline 経由で記録し、「5 時間枠を何回使い切ったら週次リミットに当たるか」を回帰で推定する。自己完結 HTML レポートを生成。別系統として会話 transcript を直接読み、コンテキスト長がターン単価をどれだけ押し上げるかを測る分析スクリプトも同梱(Node.js 標準機能のみ、依存なし) |
 
 セットアップ手順は各ツールの README を参照してください。
@@ -19,7 +20,7 @@ Claude Code の運用を補助する自作ツール群。各ツールは独立�
 | ドキュメント | 概要 |
 | --- | --- |
 | [account-separation.md](docs/account-separation.md) | 組織アカウントと個人アカウントを併用する場合の事実整理・情報が混ざる経路・ディレクトリ単位でアカウントを強制するガードの設計 |
-| [shutdown-after.md](docs/shutdown-after.md) | 作業が終わったら PC を自動でシャットダウンする仕組みの設計記録(暴発の経路と対策、確認済みの仕様、実装計画)。実装は未着手 |
+| [shutdown-after.md](docs/shutdown-after.md) | 作業が終わったら PC を自動でシャットダウンする仕組みの設計記録(暴発の経路と対策、確認済みの仕様、実装計画)。実装は [shutdown-after/](shutdown-after/)(試験モードまで) |
 
 ## ライセンス
 

@@ -1,4 +1,4 @@
-# 5 つのツールのうち、テストがある 3 つを回す。
+# 6 つのツールのうち、テストがある 4 つを回す。
 # npm 依存がゼロ(全テストが Node 標準モジュールだけで書かれている)なので install ステップは
 # 要らない。テストはいずれも USERPROFILE/HOME を偽ホームに差し替えて動くため、ランナー上の
 # 実データを読むことはない。claude-statusline と claude-window-keeper はテストが無いので対象外
@@ -40,13 +40,13 @@ jobs:
     timeout-minutes: 20
 
     strategy:
-      # 1 ツールが落ちても残りを打ち切らない。1 回の実行で 3 ツールぶんの結果が出揃うように
+      # 1 ツールが落ちても残りを打ち切らない。1 回の実行で全ツールぶんの結果が出揃うように
       # する(直列だった頃に各ステップへ入れていた if: !cancelled() がこれに置き換わる)。
       fail-fast: false
       matrix:
         # ディレクトリ名がそのまま working-directory になる。テストを持つツールを増やしたら
         # ここに足す。
-        tool: [account-guard, claude-worklog, usage-tracker]
+        tool: [account-guard, claude-worklog, shutdown-after, usage-tracker]
 
     steps:
       # v4 系は action 自体が Node 20 ランタイムで動く実装で、ランナー側から非推奨の
