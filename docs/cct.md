@@ -22,6 +22,7 @@
 | ツール | 入口 | 置き方 |
 |---|---|---|
 | account-guard の `swap` | `swap` / `swap.cmd` | `~/.local/bin` に手でコピーし、中の絶対パスを書き換える |
+| account-guard の `guard` | `guard.cmd` | 自分の場所(`%~dp0`)から本体を呼ぶので、ツールのフォルダごと PATH に足すか同じ場所に並べる |
 | claude-worklog | `bin/worklog` / `bin/worklog.cmd` | 同上(README の手順) |
 | shutdown-after | `shutdown-after` / `shutdown-after.cmd` | ツールのフォルダごと PATH に足す |
 
@@ -41,8 +42,8 @@ cct help                   使い方
 
 - サブコマンド名はツール側が名乗る(下の「マニフェスト」)。`swap` は account-guard の中の機能なので、
   ツール名でなく `swap` を名乗る
-- `install` / `uninstall` / `list` / `help` は予約語。ツールはこれと同じ名前を名乗れない
-  (インストーラが衝突を検出して登録を拒否する)
+- `install` / `uninstall` / `list` / `help` は予約語。ツールはこれと同じ名前を名乗れない。
+  別々のツールが同じ名前を名乗った場合も同じく扱う(インストーラが衝突を検出して登録を拒否する)
 - 登録されていない名前を叩いたら、`cct install <ツール>` で入れられることを案内して非 0 で終わる
 
 ### マニフェスト
@@ -62,6 +63,26 @@ cct help                   使い方
 
 インストーラがリポジトリ直下のフォルダを走査して `cct.json` を探す。ツールの一覧を `cct` 側に
 書かないのは、ツールを足すたびに `cct` を直す必要をなくすため。
+
+### 対象のツール
+
+今回 `cct.json` を置くのは、いま短縮ラッパーを持っているものに限る。
+
+| サブコマンド | ツール | エントリ |
+|---|---|---|
+| `swap` | account-guard | `swap.js` |
+| `guard` | account-guard | `account-guard.js` |
+| `worklog` | claude-worklog | `worklog.js` |
+| `shutdown-after` | shutdown-after | `cli.js` |
+
+- **`guard` は名前を変えない**。account-guard は「コマンド文字列に `guard`(または `account-guard`)と `unlock` が
+  単語として両方ある」ことで Claude からの解除を止めている(`account-guard.js` の該当判定)。
+  `cct guard unlock` なら両方の語が残るので今のまま止まるが、サブコマンドを別の名前(例: `cct ag unlock`)に
+  すると遮断をすり抜ける。名前を変えるなら判定も同じ PR で直す。解除はこれまでどおりユーザーが
+  `! cct guard unlock` で打つ(`!` のコマンドはフックを通らない)
+- 対象外: usage-tracker(`analyze.js`・`guard.js`・`transcript/*.js` は `node` で直接叩く運用で、ラッパーが無い)、
+  claude-window-keeper(PowerShell のスクリプトで、`cct` は node のエントリしか起動しない)、
+  claude-statusline(Claude Code が起動するもので、人が叩くコマンドが無い)。必要になったら `cct.json` を足す
 
 ### 振り分け
 
@@ -98,7 +119,7 @@ node <リポジトリ>/cct/cct.js install
 {
   "version": 1,
   "repo": "C:/path/to/claude-code-tools",
-  "shims": ["~/.local/bin/cct", "~/.local/bin/cct.cmd"],
+  "shims": ["C:/Users/<ユーザー>/.local/bin/cct", "C:/Users/<ユーザー>/.local/bin/cct.cmd"],
   "tools": {
     "account-guard": { "path": "C:/path/to/claude-code-tools/account-guard", "commands": { "swap": "swap.js" } },
     "claude-worklog": { "path": "C:/path/to/claude-code-tools/claude-worklog", "commands": { "worklog": "worklog.js" } }
@@ -125,7 +146,7 @@ node <リポジトリ>/cct/cct.js install
 ## 将来: フックの登録
 
 いまは各ツールの `hooks-snippet.json` を見て、ユーザーが `~/.claude/settings.json` に手で写している。
-スニペットの中のパスは例のまま(`C:/claude/ClaudeCode/...`)なので、写すときに書き換えも要る。
+スニペットの中のパスは作者の環境の絶対パスのままなので、写すときに書き換えも要る。
 これを `cct install --hooks` で肩代わりする。
 
 - 書き込む前に `settings.json` のバックアップを取り、追記する差分を表示してから書く
@@ -135,7 +156,9 @@ node <リポジトリ>/cct/cct.js install
 - Claude Code から `cct install --hooks` を叩かせない。ユーザーが `!` で打つ。auto モードの classifier は
   `settings.json` の編集をブロックするし、権限の変更は本人が見て決めるべきものだから
 
-フックの登録は今回の 2 本の PR に含めない(下の「PR の分け方」)。
+フックの登録は今回の 2 本の PR に含めない(下の「PR の分け方」)。usage-tracker の `install.ps1`
+(配置済みの `statusline.js` に収集処理を追記する独自のインストーラ)も、そのときに `cct install` へ
+寄せるかを決める。今は別のまま残す。
 
 ## README の約束の書き換え
 
@@ -153,8 +176,13 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 
 ### PR A: cct 本体
 
-- `cct/cct.js`(振り分け・`install`・`uninstall`・`list`・`help`)とテスト
-- 各ツールの `cct.json`(account-guard の `swap`、claude-worklog の `worklog`、shutdown-after の `shutdown-after`)
+- `cct/cct.js`(振り分け・`install`・`uninstall`・`list`・`help`)とテスト。テストは偽の HOME で動かし、少なくとも次を確かめる
+  - 振り分けで引数(日本語・空白・引用符を含む)がそのまま届き、子の終了コードがそのまま返る
+  - `installed.json` が無い・壊れている・登録の無い名前、のそれぞれで案内つきの非 0 になる
+  - `install` を 2 回叩いても結果が変わらない。リポジトリの場所を変えて叩き直すと入口と登録簿が新しいパスになる
+  - 予約語やツール間で重なる名前を名乗るマニフェストを拒否する
+  - `uninstall` は自分が置いた入口と登録簿だけを消す
+- 各ツールの `cct.json`(上の「対象のツール」の 4 つ)
 - README の冒頭の約束の書き換え、`cct` の行をツール一覧に足す
 - 既存のラッパー・スキル・各ツールの README には触らない
 
@@ -164,11 +192,13 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 
 - claude-worklog のスキル(wrap / finish / handoff)の `worklog ...` を `cct worklog ...` に書き換える(分岐は入れない)
 - `worklog.js` の案内文(「全文は worklog list --verbose で確認できる」、使い方の表示など)を `cct worklog` に合わせる
-- 単体ラッパー(`account-guard/swap.cmd`、`claude-worklog/bin/`、`shutdown-after/shutdown-after`・`.cmd`)を消す
+- 単体ラッパー(`account-guard/swap.cmd`・`guard.cmd`、`claude-worklog/bin/`、`shutdown-after/shutdown-after`・`.cmd`)を消す。
+  account-guard の README(9 か所)と `account-guard.js` の案内文が `guard unlock` を示している箇所は `cct guard unlock` に直す
 - 各ツールの README の導入手順を `cct install` に書き換え、退避路として `node` での直接起動を 1 行添える。
   account-guard の README は `swap.cmd` の説明がまとまった量あるので、そこを `cct swap` に置き換える
 - `docs/shutdown-after.md` 末尾の「関連: 自作コマンドの入口 `cct`」を、この文書へのリンクに差し替える
-  (shutdown-after 側の作業とファイルが重なるので、そちらがマージされてから入れる)
+  (shutdown-after 側の作業とファイルが重なるので、そちらがマージされてから入れる)。
+  それまでの間、あちらの「既存の `swap.cmd` などはそのまま残す」はこの文書の決定と食い違うが、この文書を正とする
 
 ### その後(別 PR)
 
@@ -182,14 +212,16 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 3. PR B をマージする。スキルが `cct worklog` を呼ぶようになる。**同時に PATH から shutdown-after のフォルダを外し**、
    以後は `! cct shutdown-after status` を使う。PATH はリポジトリのフォルダを直接指していて、PR B でそこの
    ラッパーが消えるため、マージした時点で `! shutdown-after` は使えなくなる
-   あわせて `/permissions` で `Bash(cct worklog *)` と `PowerShell(cct worklog *)` を足す(`cct *` では足さない)
+   あわせて `/permissions` で `Bash(cct worklog *)` と `PowerShell(cct worklog *)` を足す(`cct *` では足さない。
+   `cct swap` と `cct guard` は allow に入れない)
 4. `/wrap` を 1 回通し、承認を求められずに記録が入ることを確かめる
 5. 移行期間(数日)の後、`~/.local/bin` の `swap`・`swap.cmd`・`worklog`・`worklog.cmd` を消す。
-   これらは手でコピーした複製でスクリプトを直接指しているので、PR B の後も移行期間中は動き続ける
+   これらは手でコピーした複製でスクリプトを直接指しているので、PR B の後も移行期間中は動き続ける。
+   手元のメモリや CLAUDE.md に `swap team`・`worklog list` のような旧い呼び方が残っていれば、同じときに直す
 
 ## 決定: 入口は cct の 1 通りにする(2026-12-02)
 
-リポジトリ内の単体ラッパー(`account-guard/swap.cmd`、`claude-worklog/bin/worklog`・`worklog.cmd`、
+リポジトリ内の単体ラッパー(`account-guard/swap.cmd`・`guard.cmd`、`claude-worklog/bin/worklog`・`worklog.cmd`、
 `shutdown-after/shutdown-after`・`shutdown-after.cmd`)は PR B で消す。スキルも `cct worklog` だけを書き、
 「`cct` が無ければ `worklog`」のような分岐は入れない。
 
