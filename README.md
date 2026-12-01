@@ -21,6 +21,7 @@ Claude Code の運用を補助する自作ツール群。各ツールは独立�
 | --- | --- |
 | [account-separation.md](docs/account-separation.md) | 組織アカウントと個人アカウントを併用する場合の事実整理・情報が混ざる経路・ディレクトリ単位でアカウントを強制するガードの設計 |
 | [shutdown-after.md](docs/shutdown-after.md) | 作業が終わったら PC を自動でシャットダウンする仕組みの設計記録(暴発の経路と対策、確認済みの仕様、実装計画)。実装は [shutdown-after/](shutdown-after/)(試験モードまで) |
+| [cct.md](docs/cct.md) | 自作コマンドを `cct <ツール>` にまとめる入口とインストーラの設計記録(形・登録簿・移行手順・権限の注意)。実装前 |
 
 ## ライセンス
 
