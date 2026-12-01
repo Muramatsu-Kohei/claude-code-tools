@@ -94,7 +94,10 @@ cct help                   使い方
 - 代償は node の起動 1 回分(数十ミリ秒)。人が叩くコマンドなので問題にならない
 - フックは `cct` を経由しない。フックは呼ばれる回数が多く、起動 1 回分の遅れが積み上がるため。
   フックの登録先はこれまでどおり各ツールのスクリプトを直接指す
-- Ctrl+C は子プロセスにも届くので、`cct.js` 側は SIGINT で先に死なず、子の終了を待ってその終了コードを返す
+- Ctrl+C は子プロセスにも届くので、`cct.js` 側は SIGINT で先に死なず、子の終了を待ってその終了コードを返す。
+  ただし `cct.cmd` 経由(cmd / PowerShell)では、cmd が「バッチ ジョブを終了しますか (Y/N)?」を出し、Y と答えると
+  呼び出し元に見える終了コードは cmd のものになる。これは `.cmd` という入口の制約として受け入れる
+  (Git Bash の `cct` は `exec` で node に置き換わるので、この問題は起きない)
 
 ## インストーラ
 
@@ -109,7 +112,10 @@ node <リポジトリ>/cct/cct.js install
 1. **入口の 2 ファイル**を `~/.local/bin` に置く
    - `cct`(Git Bash 用、拡張子なし): `exec node "<リポジトリ>/cct/cct.js" "$@"`
    - `cct.cmd`(cmd / PowerShell 用): `@node "<リポジトリ>\cct\cct.js" %*`。コメントは ASCII だけにする
-     (cmd は `.cmd` を CP932 で読むので、日本語が入ると構文エラーになる)
+     (cmd は `.cmd` を CP932 で読むので、日本語が入ると構文エラーになる)。引数は cmd の `%*` を通るので、
+     `%`・`^`・`&`・`!` を含む引数は cmd の解釈で変わりうる。これは `.cmd` の入口の制約として README に書き、
+     そうした引数は Git Bash 側から渡す(Claude Code の `!` と Bash ツールはこちらを通る)
+   - どちらにも cct が生成したことを示す印(固定のコメント行)を入れる。上書きと削除の判定に使う
    - 両方要るのは、Claude Code の `!` を Git Bash が解釈し、`.cmd` を拾わないため
    - 中身はインストーラが実パスを埋めて生成する。リポジトリには実パスを持ったファイルを置かない
      (公開リポジトリに手元のパスを残さないため)
@@ -139,7 +145,9 @@ node <リポジトリ>/cct/cct.js install
 ### 繰り返し叩いてよい
 
 `cct install` は何度叩いても同じ結果になるようにする。既に入口があれば中身を比べ、同じなら触らない。
-違えば(リポジトリを動かした場合など)上書きし、何を変えたかを表示する。`~/.local/bin` が PATH に
+違えば(リポジトリを動かした場合など)上書きし、何を変えたかを表示する。ただし上書きするのは、既存の
+ファイルに cct の印がある場合だけ。印が無ければ、同名の別のファイルとみなして上書きせずに止まる。
+`shims` に記録するのも cct が置いたファイルだけにし、`uninstall` が他人のファイルを消さないようにする。`~/.local/bin` が PATH に
 無ければ、置いたうえで PATH に足す方法を案内する(PATH はインストーラからは書き換えない。
 シェルの設定ファイルや環境変数の編集はユーザーの環境ごとに違い、壊したときの影響が大きいため)。
 
@@ -181,7 +189,9 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
   - `installed.json` が無い・壊れている・登録の無い名前、のそれぞれで案内つきの非 0 になる
   - `install` を 2 回叩いても結果が変わらない。リポジトリの場所を変えて叩き直すと入口と登録簿が新しいパスになる
   - 予約語やツール間で重なる名前を名乗るマニフェストを拒否する
-  - `uninstall` は自分が置いた入口と登録簿だけを消す
+  - `uninstall` は自分が置いた入口と登録簿だけを消す。印の無い同名のファイルがあれば `install` は上書きせずに止まる
+  - 生成した `cct.cmd` と `cct` を実際に通して、日本語・空白・引用符を含む引数が届くことを確かめる
+    (`cct.js` を直接叩くテストだけだと、入口の層の化けを見逃す)。`%`・`^`・`&`・`!` は `.cmd` 経由では保証しない
 - 各ツールの `cct.json`(上の「対象のツール」の 4 つ)
 - README の冒頭の約束の書き換え、`cct` の行をツール一覧に足す
 - 既存のラッパー・スキル・各ツールの README には触らない
@@ -190,14 +200,26 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 
 ### PR B: 移行
 
-- claude-worklog のスキル(wrap / finish / handoff)の `worklog ...` を `cct worklog ...` に書き換える(分岐は入れない)
+- claude-worklog のスキル(wrap / finish / handoff)の worklog 呼び出しを `cct worklog ...` に書き換える(分岐は入れない)。
+  スキルは素の `worklog` でなく `node <作者の環境の絶対パス>/claude-worklog/worklog.js add|handoff` を直接叩いている
+  (wrap・finish の `add`、handoff の `handoff` と事前実行の `` !`...` ``)。これを置き換えると、公開しているスキルから
+  手元の実パスも消える。本文中の `worklog list --verbose` などの言及も合わせて直す
 - `worklog.js` の案内文(「全文は worklog list --verbose で確認できる」、使い方の表示など)を `cct worklog` に合わせる
 - 単体ラッパー(`account-guard/swap.cmd`・`guard.cmd`、`claude-worklog/bin/`、`shutdown-after/shutdown-after`・`.cmd`)を消す。
-  account-guard の README(9 か所)と `account-guard.js` の案内文が `guard unlock` を示している箇所は `cct guard unlock` に直す
+  ラッパーを前提にした案内は全部 `cct swap` / `cct guard` に直す。account-guard の拒否メッセージは、アカウントが
+  合わないときに「`swap <name>` で切り替える」「`swap` が見つからなければ README のセットアップ(`swap.cmd` を PATH に)」と
+  案内しているので、ここを直し漏らすと、止められた直後に打てる次の手が無くなる。対象は次のとおり
+  - `account-guard.js`: `guard unlock` の案内、`swap` の案内(`swapCwdNote`・`swap.cmd` の設置を促す一文・`swap <name>` / `swap save` の手順)
+  - `account-guard.js`・`swap.js` のコメントで `swap.cmd` の配置を前提にした説明
+  - account-guard の README(`guard unlock` 9 か所と `swap.cmd` の節)
+  - `docs/account-separation.md`(`guard unlock` と swap の手順)
+  - 漏れを防ぐため、PR B の最後に `guard unlock`・`swap`・`swap.cmd`・`worklog` をリポジトリ全体で grep し、残りを 1 件ずつ判定する
 - 各ツールの README の導入手順を `cct install` に書き換え、退避路として `node` での直接起動を 1 行添える。
   account-guard の README は `swap.cmd` の説明がまとまった量あるので、そこを `cct swap` に置き換える
 - `docs/shutdown-after.md` 末尾の「関連: 自作コマンドの入口 `cct`」を、この文書へのリンクに差し替える
-  (shutdown-after 側の作業とファイルが重なるので、そちらがマージされてから入れる)。
+  (shutdown-after の PR1 は #24 でマージ済みだが、この文書を書いている時点で shutdown-after の次の作業が
+  別のセッションで並行しており、同じファイルを触りうる。この PR で触らないのはそのため)。
+  PR B のときに並行作業の状態を見て、終わっていれば差し替え、続いていればあちらの PR に差し替えを頼む。
   それまでの間、あちらの「既存の `swap.cmd` などはそのまま残す」はこの文書の決定と食い違うが、この文書を正とする
 
 ### その後(別 PR)
@@ -211,9 +233,9 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 2. `cct list` で 3 ツールが実パスつきで出ること、`cct worklog list` と `worklog list` が同じ結果になることを確かめる
 3. PR B をマージする。スキルが `cct worklog` を呼ぶようになる。**同時に PATH から shutdown-after のフォルダを外し**、
    以後は `! cct shutdown-after status` を使う。PATH はリポジトリのフォルダを直接指していて、PR B でそこの
-   ラッパーが消えるため、マージした時点で `! shutdown-after` は使えなくなる
-   あわせて `/permissions` で `Bash(cct worklog *)` と `PowerShell(cct worklog *)` を足す(`cct *` では足さない。
-   `cct swap` と `cct guard` は allow に入れない)
+   ラッパーが消えるため、マージした時点で `! shutdown-after` は使えなくなる。
+   あわせて `/permissions` で、スキルが使うサブコマンドだけを足す(下の「権限ルールが当たらなくなる」)。
+   古い `Bash(node <リポジトリ>/claude-worklog/worklog.js *)` は、スキルが叩かなくなるので外してよい
 4. `/wrap` を 1 回通し、承認を求められずに記録が入ることを確かめる
 5. 移行期間(数日)の後、`~/.local/bin` の `swap`・`swap.cmd`・`worklog`・`worklog.cmd` を消す。
    これらは手でコピーした複製でスクリプトを直接指しているので、PR B の後も移行期間中は動き続ける。
@@ -237,8 +259,11 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 
 - **権限ルールが当たらなくなる**: いまの allow は `Bash(node <リポジトリ>/claude-worklog/worklog.js *)` と
   `PowerShell(worklog list *)` で、`cct worklog ...` には当たらない。移行するとスキルが叩くたびに承認を求められる。
-  PR B のマージ時に `Bash(cct worklog *)` / `PowerShell(cct worklog *)` を足す。**`Bash(cct *)` で一括に許さない**。
-  `cct swap` まで素通りになり、マシン全体の認証を入れ替えるコマンドが自動で走りうる。入口を 1 つにすると
+  PR B のマージ時に、スキルが使うものだけを Bash と PowerShell の両方に足す:
+  `cct worklog add *`・`cct worklog handoff*`・`cct worklog list*`。`cct worklog *` とまとめると、記録を動かす
+  `move --all --force` のような書き換え系まで承認なしで通る(いまの PowerShell の allow は `worklog list *` だけで、
+  広げる理由が無い)。**`Bash(cct *)` で一括に許すのはもっと悪い**。`cct swap` まで素通りになり、マシン全体の
+  認証を入れ替えるコマンドが自動で走りうる。`cct swap` と `cct guard` は allow に入れない。入口を 1 つにすると
   権限の粒度が粗くなりやすいので、ルールはサブコマンド単位で書く。settings.json は Claude Code からは
   編集できない(auto モードの classifier がブロックする)ので、ユーザーが `/permissions` で足す
 - **1 か所の故障で手打ちのコマンドが全部止まる**: `cct.js` か `installed.json` が壊れると、手打ちのコマンドと
@@ -247,4 +272,6 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 - **終了コード・stdin・Ctrl+C の受け渡し**: スキルは worklog の成否を終了コードで見るので、子の終了コードを
   そのまま返すことをテストで固定する
 - **日本語の引数と node の選び方**: 子プロセスはシェルを通さず引数を配列で渡す(cmd の CP932 で化ける経路を作らない)。
-  node は PATH から探さず `process.execPath` を使う(fnm で古い PATH を持つセッションでも同じ node で動く)
+  子の node は PATH から探し直さず `process.execPath` を使う。これで保証するのは「`cct.js` と子が同じ node で動く」
+  ことだけ。入口(`cct` / `cct.cmd`)が起動する最初の node は PATH で決まるので、fnm で古い PATH を持つセッションでは
+  `cct.js` も子も古い node で動く。古いセッションの問題はこれまでどおり `fnm exec` か開き直しで避ける
