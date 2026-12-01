@@ -182,7 +182,8 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 3. PR B をマージする。スキルが `cct worklog` を呼ぶようになる。**同時に PATH から shutdown-after のフォルダを外し**、
    以後は `! cct shutdown-after status` を使う。PATH はリポジトリのフォルダを直接指していて、PR B でそこの
    ラッパーが消えるため、マージした時点で `! shutdown-after` は使えなくなる
-4. `/wrap` を 1 回通し、記録が入ることを確かめる
+   あわせて `/permissions` で `Bash(cct worklog *)` と `PowerShell(cct worklog *)` を足す(`cct *` では足さない)
+4. `/wrap` を 1 回通し、承認を求められずに記録が入ることを確かめる
 5. 移行期間(数日)の後、`~/.local/bin` の `swap`・`swap.cmd`・`worklog`・`worklog.cmd` を消す。
    これらは手でコピーした複製でスクリプトを直接指しているので、PR B の後も移行期間中は動き続ける
 
@@ -199,3 +200,19 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
   止まるのは手で打つコマンドとスキルで、その退避路として `node <場所>/<ツール>/<スクリプト>` を README に書く
 - `docs/shutdown-after.md` に書いた「既存の `swap.cmd` などはそのまま残し、単体で取り出す人に影響させない」は
   これで覆す。取り出す人への影響はスクリプトの直接起動で吸収できると判断した
+
+### 必須にして起きうる問題と対策
+
+- **権限ルールが当たらなくなる**: いまの allow は `Bash(node <リポジトリ>/claude-worklog/worklog.js *)` と
+  `PowerShell(worklog list *)` で、`cct worklog ...` には当たらない。移行するとスキルが叩くたびに承認を求められる。
+  PR B のマージ時に `Bash(cct worklog *)` / `PowerShell(cct worklog *)` を足す。**`Bash(cct *)` で一括に許さない**。
+  `cct swap` まで素通りになり、マシン全体の認証を入れ替えるコマンドが自動で走りうる。入口を 1 つにすると
+  権限の粒度が粗くなりやすいので、ルールはサブコマンド単位で書く。settings.json は Claude Code からは
+  編集できない(auto モードの classifier がブロックする)ので、ユーザーが `/permissions` で足す
+- **1 か所の故障で手打ちのコマンドが全部止まる**: `cct.js` か `installed.json` が壊れると、手打ちのコマンドと
+  スキル(wrap / finish / handoff)が止まる。フックは `cct` を通らないので記録と保護は止まらない。
+  エラーには `cct install` の打ち直しと、`node` での直接起動を案内する
+- **終了コード・stdin・Ctrl+C の受け渡し**: スキルは worklog の成否を終了コードで見るので、子の終了コードを
+  そのまま返すことをテストで固定する
+- **日本語の引数と node の選び方**: 子プロセスはシェルを通さず引数を配列で渡す(cmd の CP932 で化ける経路を作らない)。
+  node は PATH から探さず `process.execPath` を使う(fnm で古い PATH を持つセッションでも同じ node で動く)
