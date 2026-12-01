@@ -110,7 +110,7 @@ for (const arm of Object.keys(ARMS)) {
             check(`${label}: 発動したら理由は all-conditions-met だけ`, !r.fire || (r.reasons.length === 1 && r.reasons[0] === 'all-conditions-met'), JSON.stringify(r), true);
             // 背景の作業が残る(欄が無い・配列でないも含む)Stop の後は、予約の有無に関係なく waiting
             const wantStatus = tasks === 'empty' && crons === 'empty' ? 'idle' : 'waiting';
-            check(`${label}: Stop の後は ${wantStatus}`, r.session && r.session.status === wantStatus && r.session.lastStopAt === NOW, JSON.stringify(r), true);
+            check(`${label}: Stop の後は ${wantStatus}`, r.session && r.session.status === wantStatus && r.session.lastStopAt === (arm === 'future' ? ARMS.future.armedAt : NOW), JSON.stringify(r), true);
             check(`${label}: 理由が空でない`, Array.isArray(r.reasons) && r.reasons.length > 0, JSON.stringify(r), true);
           }
         }
@@ -167,6 +167,27 @@ function goodStopFor(id) {
   check('SessionEnd: 記録を消す(session=null)', !r.fire && r.session === null);
   const u = decide(armedState, { type: 'Notification', sessionId: 's1' }, NOW);
   check('知らないイベント: 何も変えない', !u.fire && u.session === undefined && u.block === null);
+}
+
+// 「予約後の作業」の起点(since)と時計の巻き戻り
+{
+  const armed = (extra) => ({ armedAt: NOW - H, expiresAt: NOW + H, action: 'shutdown', ...extra });
+  // 前の予約の下で確認に「合図なし」と答えて待っているセッション(lastStopAt は since と armedAt の間)
+  const waitingAnswer = { status: 'idle', confirm: 'answered', signaled: false, lastStopAt: NOW - 2 * H, updatedAt: NOW - 2 * H };
+  const st = (a) => ({ armed: a, sessions: { s1: SELF.requested, b: waitingAnswer } });
+  const kept = decide(st(armed({ since: NOW - 3 * H })), goodStopFor('s1'), NOW);
+  check('予約の更新で since を引き継いだら、前の予約の下で待っているセッションで止める', !kept.fire && kept.reasons.includes('other-unsignaled:b'), JSON.stringify(kept.reasons));
+  check('since が無ければ armedAt を起点にする(予約前に止まったものとして数えない)', decide(st(armed()), goodStopFor('s1'), NOW).fire === true);
+  check('since が armedAt より後(壊れている)なら armedAt を起点にする', decide(st(armed({ since: NOW })), goodStopFor('s1'), NOW).fire === true);
+  check('since が数値でなければ armedAt を起点にする', decide(st(armed({ since: 'x' })), goodStopFor('s1'), NOW).fire === true);
+
+  // 時計が巻き戻って予約時刻が未来に見える間に、B が作業して止まった(質問して返事を待つ)
+  const futureArm = { armedAt: NOW + H, expiresAt: NOW + 5 * H, action: 'shutdown' };
+  const bStop = decide({ armed: futureArm, sessions: {} }, { ...goodStopFor('b'), lastAssistantMessage: 'どちらで進めますか?' }, NOW);
+  check('時計の巻き戻り中の Stop: 予約後の作業として lastStopAt を予約時刻にそろえる', bStop.reasons.includes('arm-in-future') && bStop.session.lastStopAt === futureArm.armedAt, JSON.stringify(bStop));
+  // 時計が予約時刻を過ぎた後に A が合図しても、B は合図していないので止める
+  const later = decide({ armed: futureArm, sessions: { s1: SELF.requested, b: bStop.session } }, goodStopFor('s1'), NOW + 2 * H);
+  check('時計が追いついた後: 巻き戻り中に止まったセッションを予約前とみなさず止める', !later.fire && later.reasons.includes('other-unsignaled:b'), JSON.stringify(later.reasons));
 }
 
 // activeReason は CLI(forget・status)からも直接呼ぶので、onStop の前処理に頼らず単体で壊れた値を作業中に倒す

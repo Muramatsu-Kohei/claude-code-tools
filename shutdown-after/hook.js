@@ -47,7 +47,8 @@ function decideAndWrite(dir, input, locked) {
     sessionCrons: input.session_crons,
     lastAssistantMessage: input.last_assistant_message,
     // claude -p の実行。entrypoint は対話起動で "cli"、-p で "sdk-cli" になる(claude-worklog の isDisabled と
-    // 同じ判別。-p でもフックが発火することはそちらで実測済み)。将来の対話系の値を弾かないよう sdk/print 系に限る
+    // 同じ判別。-p でもフックが発火することはそちらで実測済み)。将来の対話系の値を弾かないよう sdk/print 系に限る。
+    // 対話セッションの中(フック・Bash ツール)から起動した -p も、親の "cli" を引き継がず "sdk-cli" になる(2026-12-01 実測)
     headless: /^(sdk|print)/.test(process.env.CLAUDE_CODE_ENTRYPOINT || ''),
   };
   const r = decide(st, event, now);

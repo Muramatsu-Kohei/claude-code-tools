@@ -39,8 +39,10 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
     const ids = live();
     if (roll < 0.08) {
       const hours = 1 + rng.int(12);
-      state.armed = { armedAt: now, expiresAt: now + hours * H, action: 'shutdown' };
-      arm = { at: now, until: now + hours * H };
+      // 有効な予約の更新は「予約後の作業」の起点を引き継ぐ(cli.js の arm と同じ)
+      const since = arm !== null && arm.at <= now && now < arm.until ? arm.since : now;
+      state.armed = { armedAt: now, expiresAt: now + hours * H, action: 'shutdown', since };
+      arm = { at: now, until: now + hours * H, since };
       trace.push(`arm ${hours}h`);
       continue;
     }
@@ -100,7 +102,7 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
         if (ol && ol.kind !== 'Stop') return false; // 作業中・上限待ち
         if (ol && !ol.bgEmpty) return false; // 背景の作業を残して止まった(予約の前でも、再開して作業が続く)
         if (ol && ol.blocked) return false; // 確認を求められて返事を書いている最中(ターンの途中。予約し直しの前でも)
-        const worked = oh.some((e) => e.at >= arm.at);
+        const worked = oh.some((e) => e.at >= arm.since);
         return !worked || signaledAtEnd(oh);
       });
     }

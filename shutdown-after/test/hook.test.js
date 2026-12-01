@@ -107,8 +107,22 @@ const sb = makeSandbox('hook');
   check('forget --force で消せる', f.status === 0 && sb.readJson('sessions/dead.json') === undefined, JSON.stringify(f));
   sb.writeRaw('sessions/old.json', JSON.stringify({ status: 'busy', updatedAt: Date.now() - 2 * 3600000 }));
   sb.cli();
-  const o = sb.cli('forget', 'old');
-  check('forget: 古い busy は --force なしで消せ、予約が残っていることを知らせる', o.status === 0 && sb.readJson('sessions/old.json') === undefined && o.stdout.includes('予約が残っている'), JSON.stringify(o));
+  // 2 時間前の busy も、権限の承認待ちや長いツール呼び出しかもしれないので --force なしでは消さない
+  const oNoForce = sb.cli('forget', 'old');
+  check('forget: 古い busy も --force なしでは断る(承認待ち・長いツール呼び出しと区別できない)', oNoForce.status === 1 && oNoForce.stderr.includes('承認待ち') && sb.readJson('sessions/old.json') !== undefined, JSON.stringify(oNoForce));
+  const o = sb.cli('forget', 'old', '--force');
+  check('forget --force: 予約が残っていることを知らせる', o.status === 0 && sb.readJson('sessions/old.json') === undefined && o.stdout.includes('予約が残っている'), JSON.stringify(o));
+  // 作業中を示さない記録(合図済みの idle)は --force なしで消せる
+  sb.writeRaw('sessions/done.json', JSON.stringify({ status: 'idle', confirm: 'answered', signaled: true, lastStopAt: Date.now(), updatedAt: Date.now() }));
+  check('forget: 作業中を示さない記録は --force なしで消せる', sb.cli('forget', 'done').status === 0 && sb.readJson('sessions/done.json') === undefined);
+  // フックが書く形でない名前の記録も、status の案内どおりに消せる(パスとして働く文字を含まない限り)
+  sb.writeRaw('sessions/old copy.json', JSON.stringify({ status: 'busy', updatedAt: Date.now() }));
+  check('forget: 空白を含む名前の記録も --force で消せる', sb.cli('forget', 'old copy', '--force').status === 0 && !fs.existsSync(path.join(sb.dir, 'sessions', 'old copy.json')));
+  check('forget: .. は断る', sb.cli('forget', '..', '--force').status === 1);
+  // 合図の表示は判定と同じく signaled === true だけ
+  sb.writeRaw('sessions/textsig.json', JSON.stringify({ status: 'idle', confirm: 'answered', signaled: 'true', lastStopAt: Date.now(), updatedAt: Date.now() }));
+  check('status: signaled が文字列の "true" なら「合図なし」と出す', /textsig\s+idle\s+\S+ 分前\s+合図なし/.test(sb.cli('status').stdout));
+  sb.cli('forget', 'textsig', '--force');
   // waiting / paused は Stop の後に updatedAt が更新されないので、古く見えても --force なしでは消さない
   for (const status of ['waiting', 'paused']) {
     sb.writeRaw(`sessions/${status}.json`, JSON.stringify({ status, updatedAt: Date.now() - 2 * 3600000, lastStopAt: Date.now() - 2 * 3600000 }));
@@ -122,6 +136,17 @@ const sb = makeSandbox('hook');
     const r = sb.cli('forget', name);
     check(`forget: ${name} の記録は経過時間が分からないので --force なしでは断る`, r.status === 1 && r.stderr.includes('--force') && fs.existsSync(path.join(sb.dir, 'sessions', `${name}.json`)), JSON.stringify(r));
     sb.cli('forget', name, '--force');
+  }
+  // 予約の更新(期限の延長)は「予約後の作業」の起点(since)を引き継ぐ。期限切れの後の予約は起点を今にする
+  {
+    const before = sb.readJson('armed.json');
+    const re = sb.cli('--hours', '3');
+    const after = sb.readJson('armed.json');
+    check('予約の更新: armedAt は今に変わるが since は前の起点を引き継ぐ', re.status === 0 && after.armedAt >= before.armedAt && after.since === (before.since || before.armedAt), JSON.stringify({ before, after }));
+    sb.writeRaw('armed.json', JSON.stringify({ armedAt: 1000, expiresAt: 2000, action: 'shutdown', since: 500 }));
+    sb.cli();
+    const fresh = sb.readJson('armed.json');
+    check('期限切れの予約の後の予約: since は今', fresh.since === fresh.armedAt, JSON.stringify(fresh));
   }
   // 取り消しは、ロックが持たれていても(待ち切れなくても)行う。発動しない側の操作なので諦めない
   sb.writeRaw('lock', 'held-by-other');
@@ -244,6 +269,9 @@ const sb = makeSandbox('hook');
   sb.writeRaw('sessions', 'not a directory');
   const bc = sb.cli('cancel');
   check('sessions/ が読めなくても cancel は予約を消す', bc.status === 0 && sb.readJson('armed.json') === undefined && bc.stdout.includes('取り消した'), JSON.stringify(bc));
+  // 予約の直後の一覧が表示できなくても(sessions/ が読めない)、予約が有効なことと最後の確認の文は出す
+  const armBroken = sb.cli();
+  check('予約の直後に一覧を表示できなくても、予約が有効なことと確認の文を出す(終了 1)', armBroken.status === 1 && armBroken.stdout.includes('予約は有効だが') && armBroken.stdout.includes('busy / waiting で載っているか'), JSON.stringify(armBroken));
 }
 
 // --- ロック: 握られていれば発動だけを諦め、異常終了の残骸なら奪う ---
@@ -259,6 +287,13 @@ const sb = makeSandbox('hook');
   const held = sb.hook(ev.stop('A', SIGNAL));
   check('ロックが握られている: 発動せず lock-unavailable を記録、セッションの記録は書く', held.status === 0 && sb.fires() === 0 && sb.log().some((e) => e.reasons && e.reasons.includes('lock-unavailable')) && sb.readJson('sessions/A.json').confirm === 'answered', JSON.stringify(held));
   check('他人のロックは消さない', fs.readFileSync(path.join(sb.dir, 'lock'), 'utf8') === 'someone-else');
+  // フックの timeout(5 秒)を超えていても 10 秒未満のロックは、まだ動いている遅いフックかもしれないので奪わない
+  prepare();
+  sb.writeRaw('lock', 'slow-hook');
+  const sevenSecAgo = new Date(Date.now() - 7000);
+  fs.utimesSync(path.join(sb.dir, 'lock'), sevenSecAgo, sevenSecAgo);
+  sb.hook(ev.stop('A', SIGNAL));
+  check('7 秒前のロック(遅いフック)は奪わず、発動を諦める', sb.fires() === 0 && fs.readFileSync(path.join(sb.dir, 'lock'), 'utf8') === 'slow-hook' && sb.log().some((e) => e.reasons && e.reasons.includes('lock-unavailable')));
   prepare();
   sb.writeRaw('lock', 'crashed');
   const old = new Date(Date.now() - 30000);

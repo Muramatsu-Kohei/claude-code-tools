@@ -59,10 +59,16 @@ function writeJson(file, value) {
   }
 }
 
+// 予約だけを読む。壊れていれば中身の無いオブジェクト(decide で arm-invalid)、無ければ null。
+// sessions/ に依存しないので、CLI の予約は周りの状態が読めなくても止まらない
+function loadArm(dir) {
+  const raw = readJson(paths(dir).armed);
+  return raw === UNREADABLE ? {} : raw === undefined ? null : raw;
+}
+
 function load(dir) {
   const p = paths(dir);
-  const armedRaw = readJson(p.armed);
-  const armed = armedRaw === UNREADABLE ? {} : armedRaw === undefined ? null : armedRaw;
+  const armed = loadArm(dir);
   // プロトタイプの無いオブジェクトに詰める。`__proto__.json` のような記録が自分のプロパティにならず
   // Object.entries から消える(= 作業中の記録が見えなくなる)のを防ぐ
   const sessions = Object.create(null);
@@ -236,4 +242,4 @@ function readLogTail(dir, n) {
   }
 }
 
-module.exports = { baseDir, paths, load, loadOwn, writeSession, writeArm, removeFile, consumeArm, restoreArm, acquireLock, releaseLock, appendLog, readLogTail };
+module.exports = { baseDir, paths, load, loadArm, loadOwn, writeSession, writeArm, removeFile, consumeArm, restoreArm, acquireLock, releaseLock, appendLog, readLogTail };

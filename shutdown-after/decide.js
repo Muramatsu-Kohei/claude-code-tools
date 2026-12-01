@@ -40,6 +40,14 @@ function armProblem(armed, now) {
   return null;
 }
 
+// 「予約後に作業したか」を数える起点。予約が有効なうちに予約し直す(期限の延長)と armedAt は今に変わるが、
+// 起点まで今に動かすと、前の予約の下で作業して合図していないセッション(質問して返事を待っているなど)が
+// 「予約前に止まったもの」に見えて素通しされる。そこで CLI は起点を since として引き継ぐ。
+// since が無い・壊れている・armedAt より後なら armedAt を使う(起点が早いほど多くのセッションを数える = 安全側)
+function armSince(armed) {
+  return isTime(armed.since) && armed.since <= armed.armedAt ? armed.since : armed.armedAt;
+}
+
 // 予約後に作業したか。busy / paused は作業中、idle なら最後の Stop が予約より後かで見る
 // (Stop は作業したターンの終わりにしか来ないので、予約後の Stop = 予約後に作業した)
 function workedSince(s, armedAt) {
@@ -123,6 +131,9 @@ function onStop(state, sessions, event, prev, now) {
     s.signaled = typeof event.lastAssistantMessage === 'string' && event.lastAssistantMessage.trim() === SIGNAL;
   }
   const armErr = armProblem(state && state.armed, now);
+  // 時計が巻き戻って予約時刻が未来に見える間の Stop は、予約後の作業として記録する。今の時刻のまま書くと、
+  // 時計が予約時刻に追いついた後に「予約前に止まった」と見え、合図していないのに素通しされる
+  if (armErr === 'arm-in-future') s.lastStopAt = state.armed.armedAt;
 
   // バックグラウンドの作業か定時タスクが残っていれば waiting にする。busy / paused と同じく、予約の前後に
   // 関係なく他のセッションの発動も止める(予約前に背景の作業を残して止まったセッションが idle に見え、
@@ -153,7 +164,7 @@ function onStop(state, sessions, event, prev, now) {
     const o = raw && typeof raw === 'object' ? raw : {};
     const active = activeReason(o);
     if (active) reasons.push(`other-${active}:${id}`);
-    else if (workedSince(o, state.armed.armedAt) && !(o.confirm === 'answered' && o.signaled === true)) reasons.push(`other-unsignaled:${id}`);
+    else if (workedSince(o, armSince(state.armed)) && !(o.confirm === 'answered' && o.signaled === true)) reasons.push(`other-unsignaled:${id}`);
   }
   if (reasons.length) return { fire: false, reasons, session: s, block: null };
   return { fire: true, reasons: ['all-conditions-met'], session: s, block: null };
@@ -165,4 +176,4 @@ function pendingWork(list, name) {
   return null;
 }
 
-module.exports = { decide, armProblem, activeReason, SIGNAL, CONFIRM_PROMPT, MAX_ARM_MS, validSessionId };
+module.exports = { decide, armProblem, armSince, activeReason, SIGNAL, CONFIRM_PROMPT, MAX_ARM_MS, validSessionId };

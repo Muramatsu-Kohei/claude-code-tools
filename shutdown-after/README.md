@@ -59,11 +59,11 @@ A も終わって合図した時点で落ちる。
 | 背景の作業・定時タスクが残る Stop | 再開して終わったら改めて確認する |
 | 合図の後にもう一度 Stop が来た(他のフックで作業が続いたなど) | 合図は古いので使わない(ただし合図を受けたその Stop では発動しうる。下の「見えない作業」) |
 | 確認への返事の途中で Esc で中断したまま離れた | `idle`・確認中のまま。**以後は落ちない**。`status` で見つけて `forget --force` で消す |
-| headless 実行(`claude -p`。自作ツールの要約など) | 確認は求めず、`SessionEnd` で記録が消えるまで発動を止める。強制終了で記録が残ったら `forget` で消す |
+| headless 実行(`claude -p`。自作ツールの要約など) | 確認は求めず、`SessionEnd` で記録が消えるまで発動を止める。強制終了で記録が残ったら `forget --force` で消す |
 | 他のセッションの記録が読めない | `unreadable` として止める |
 | Stop の入力に背景の作業の欄が無い(古い版) | 残っているとみなす |
-| Esc で中断したまま離れた | Stop が来ないので `busy` のまま。**以後は落ちない**。`status` で見つけて `forget` で消す |
-| 異常終了したセッション | `busy` のまま。`forget` するまで落ちない |
+| Esc で中断したまま離れた | Stop が来ないので `busy` のまま。**以後は落ちない**。`status` で見つけて `forget --force` で消す |
+| 異常終了したセッション | `busy` のまま。`forget --force` するまで落ちない |
 | `/loop` が回り続けるセッション | `waiting` のまま(回っている作業を止めない) |
 
 ## 見えない作業(落ちうる場面)
@@ -129,7 +129,7 @@ $ shutdown-after status
 | `shutdown-after [--hours N]` | 予約する(既に予約があれば期限を更新)。`N` は 0 より大きく 24 以下、既定 12 |
 | `shutdown-after cancel` | 予約を取り消す |
 | `shutdown-after status` | 予約・セッションの一覧・直近の Stop の判定とその理由を表示する |
-| `shutdown-after forget <session_id> [--force]` | 異常終了して `busy` のまま残ったセッションの記録を消す。`--force` なしで消せるのは、作業中を示さない記録と 30 分より前に更新された `busy` だけ。30 分以内の `busy`・更新時刻が欠けた `busy`・`waiting`・`paused`・確認中・`unreadable` は、まだ作業中かもしれないので `--force` が要る |
+| `shutdown-after forget <session_id> [--force]` | 異常終了した・中断したまま離れたセッションの記録を消す。作業中を示す記録(`busy`・`waiting`・`paused`・確認中・`unreadable`)は、経過時間に関係なく `--force` が要る(権限の承認待ちや長いツール呼び出しでも更新時刻は止まるので、経過時間では異常終了と区別できない)。`status` の経過時間を見て判断する |
 
 Claude Code の中からは `! shutdown-after` で打つ。
 
@@ -137,7 +137,7 @@ Claude Code の中からは `! shutdown-after` で打つ。
 
 | ファイル | 中身 |
 | --- | --- |
-| `armed.json` | 予約時刻・期限・電源操作の種類。発動した時点で消す |
+| `armed.json` | 予約時刻・期限・電源操作の種類と、「予約後の作業」を数える起点(`since`。予約の更新では引き継ぐ)。発動した時点で消す |
 | `sessions/<session_id>.json` | 状態、更新時刻、最後の Stop の時刻、確認の往復の段階(`none` / `requested` / `answered`)と合図の有無 |
 | `lock` | Stop の判定を 1 本ずつにするロック。ミリ秒単位で消える。10 秒(フックの timeout より長い)より古いものは異常終了の残骸として奪う |
 | `log.jsonl` | 判定と理由。応答の本文は残さない。1 MB を超えたら `log.jsonl.1` に回す |
@@ -165,7 +165,7 @@ Claude Code の中からは `! shutdown-after` で打つ。
 - **予約の消費は rename で 1 回だけ。** 複数のフックが同時に発動を判定しても、`armed.json` の rename に成功した 1 つしか発動しない。
   判定に使った予約と中身が違えば(判定の間に予約し直された)戻して発動しない
 - **電源操作は `power.js` だけ。** ほかのファイルに電源操作のコマンドやプロセス起動が現れたら `test/structure.test.js` が失敗する
-- **異常終了したセッションは `busy` のまま残り、発動を止め続ける。** 誤って落とすより落ちない方を選ぶ。`status` で見つけて `forget` で消す
+- **異常終了したセッションは `busy` のまま残り、発動を止め続ける。** 誤って落とすより落ちない方を選ぶ。`status` で見つけて `forget --force` で消す
 
 ## テスト
 
