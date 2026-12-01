@@ -2,7 +2,7 @@
 // decide の総当たり。発動条件の各要素を全組み合わせで回し、実装とは別に書いた単純な正解の式と
 // 突き合わせる(docs/shutdown-after.md「テストの 4 段」の 1 段目)。正解の式は decide.js を見ずに
 // 設計記録の「発動条件」から書いてあるので、decide.js を直すときにここを合わせて直さないこと。
-const { decide, activeReason, SIGNAL, MAX_ARM_MS } = require('../decide');
+const { decide, activeReason, holdReason, SIGNAL, MAX_ARM_MS } = require('../decide');
 const { makeHarness, makeRng } = require('./harness');
 
 const { check, report } = makeHarness();
@@ -202,6 +202,19 @@ function goodStopFor(id) {
   check('activeReason: 正常な idle は null', safe({ status: 'idle', lastStopAt: NOW, confirm: 'answered', signaled: true }) === null);
   check('activeReason: 確認中は confirming', safe({ status: 'idle', lastStopAt: NOW, confirm: 'requested' }) === 'confirming');
   check('activeReason: status が文字列でなければ unreadable', safe({ status: 1 }) === 'unreadable');
+}
+
+// holdReason は forget の歯止めと status の案内が直接呼ぶ。予約後に作業して合図していない記録を止める側に数え、
+// 有効な予約が無い(since が null)ときは数えない
+{
+  const asking = { status: 'idle', lastStopAt: NOW - 1000, confirm: 'answered', signaled: false };
+  check('holdReason: 予約後に作業して合図していない記録は unsignaled', holdReason(asking, NOW - 5000) === 'unsignaled');
+  check('holdReason: 確認を経ていない予約後の idle も unsignaled', holdReason({ ...asking, confirm: 'none' }, NOW - 5000) === 'unsignaled');
+  check('holdReason: 合図した記録は null', holdReason({ ...asking, signaled: true }, NOW - 5000) === null);
+  check('holdReason: signaled が "true" でも unsignaled', holdReason({ ...asking, signaled: 'true' }, NOW - 5000) === 'unsignaled');
+  check('holdReason: 予約前に止まった記録は null', holdReason(asking, NOW) === null);
+  check('holdReason: 予約が無ければ(since が null)null', holdReason(asking, null) === null);
+  check('holdReason: 作業中の記録は予約が無くても activeReason の理由', holdReason({ status: 'busy' }, null) === 'busy' && holdReason(null, null) === 'unreadable');
 }
 
 // 欠けた入力・おかしな時刻・ファイル名にできない ID

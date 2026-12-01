@@ -71,6 +71,19 @@ function activeReason(o) {
   return null;
 }
 
+// 記録が発動を止めるなら理由を、そうでなければ null を返す。activeReason(予約の前後に関係なく作業中)に加え、
+// 有効な予約の下で作業して合図していない記録('unsignaled'。質問して返事を待っているなど)も止める側に数える。
+// since は予約後の作業を数える起点(armSince)。有効な予約が無いときは null を渡し、unsignaled は数えない
+// (予約し直すまで発動せず、新しい予約の起点は今になるので、それまでの記録は予約前の扱いになる)。
+// onStop・forget の歯止め・status の案内が共有する。CLI が activeReason だけを見ていたときは、発動を止めている
+// 返事待ちの記録が --force なしで消え、案内にも出なかった
+function holdReason(o, since) {
+  const active = activeReason(o);
+  if (active) return active;
+  if (since === null) return null;
+  return workedSince(o, since) && !(o.confirm === 'answered' && o.signaled === true) ? 'unsignaled' : null;
+}
+
 // 自分の前回の記録のうち、次の記録に引き継ぐ欄だけを既知の形に揃える。壊れていたら初期状態として扱う
 // (確認中には決して倒さない)。status と signaled はイベントごとに決め直すので引き継がない
 function sanitize(raw) {
@@ -106,7 +119,7 @@ function decide(state, event, now) {
       const raw = sessions[event.sessionId];
       const confirm = prev.confirm === 'requested' ? 'requested' : 'none';
       // 記録が変わらないときは書かない(ツール呼び出しごとの書き込みとログを避ける)。updatedAt は
-      // forget の「最近まで作業していたか」の判定に使うので、HEARTBEAT_MS ごとには書き直す
+      // status に出す経過時間(forget --force を使うかの利用者の判断材料)なので、HEARTBEAT_MS ごとには書き直す
       if (raw && raw.status === 'busy' && raw.confirm === confirm && raw.signaled === false && now - raw.updatedAt < HEARTBEAT_MS) {
         return result(['heartbeat-unchanged'], undefined);
       }
@@ -162,9 +175,8 @@ function onStop(state, sessions, event, prev, now) {
   for (const [id, raw] of Object.entries(sessions)) {
     if (id === event.sessionId) continue;
     const o = raw && typeof raw === 'object' ? raw : {};
-    const active = activeReason(o);
-    if (active) reasons.push(`other-${active}:${id}`);
-    else if (workedSince(o, armSince(state.armed)) && !(o.confirm === 'answered' && o.signaled === true)) reasons.push(`other-unsignaled:${id}`);
+    const hold = holdReason(o, armSince(state.armed));
+    if (hold) reasons.push(`other-${hold}:${id}`);
   }
   if (reasons.length) return { fire: false, reasons, session: s, block: null };
   return { fire: true, reasons: ['all-conditions-met'], session: s, block: null };
@@ -176,4 +188,4 @@ function pendingWork(list, name) {
   return null;
 }
 
-module.exports = { decide, armProblem, armSince, activeReason, SIGNAL, CONFIRM_PROMPT, MAX_ARM_MS, validSessionId };
+module.exports = { decide, armProblem, armSince, activeReason, holdReason, SIGNAL, CONFIRM_PROMPT, MAX_ARM_MS, validSessionId };

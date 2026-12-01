@@ -17,6 +17,7 @@ const H = 3600000;
 
 let totalFires = 0;
 let totalBlocks = 0;
+let totalRollbacks = 0;
 let firstFailure = null;
 const fail = (msg) => { if (!firstFailure) firstFailure = msg; };
 
@@ -27,22 +28,35 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
   // 実装側の状態(hook.js と cli.js が書くものの再現)
   const state = { armed: null, sessions: {} };
   // 正解側: 予約の履歴と、セッションごとの生のイベント列
-  let arm = null; // { at, until }
-  const history = {}; // id -> [{ kind, at, bgEmpty, msg, blocked }]
+  // seq は「予約後の作業」を数え始めた手の番号。正解は時刻ではなく手の順序で「予約後か」を決める
+  // (時計が巻き戻ると時刻の大小と前後関係が食い違うので、実装の since / lastStopAt の式を写さずに済む)
+  let arm = null; // { at, until, since, seq }
+  const history = {}; // id -> [{ kind, step, bgEmpty, msg, blocked }]
+  // 時計が巻き戻った列では、実装が時刻で判断する分だけ正解より慎重になりうる(巻き戻り前の Stop が新しい予約より
+  // 後の時刻に見えるなど)。その列では「実装が発動したなら正解も発動」の片側だけを確かめる
+  let rolledBack = false;
   let nextId = 0;
   const live = () => Object.keys(history);
   const trace = [];
 
   for (let step = 0; step < STEPS && !firstFailure; step++) {
-    now += 1 + rng.int(40 * MIN);
+    // まれに時計を巻き戻す(H20。NTP の補正・手動の時刻変更)
+    if (rng.next() < 0.01) {
+      now -= 1 + rng.int(3 * H);
+      rolledBack = true;
+      totalRollbacks++;
+      trace.push('clock-rollback');
+    } else now += 1 + rng.int(40 * MIN);
     const roll = rng.next();
     const ids = live();
     if (roll < 0.08) {
       const hours = 1 + rng.int(12);
-      // 有効な予約の更新は「予約後の作業」の起点を引き継ぐ(cli.js の arm と同じ)
-      const since = arm !== null && arm.at <= now && now < arm.until ? arm.since : now;
+      // 有効な予約の更新は「予約後の作業」の起点を引き継ぐ。実装側の since は cli.js の arm の再現で、
+      // 正解側は起点の手の番号(seq)を引き継ぐ
+      const keep = arm !== null && arm.at <= now && now < arm.until;
+      const since = keep ? arm.since : now;
       state.armed = { armedAt: now, expiresAt: now + hours * H, action: 'shutdown', since };
-      arm = { at: now, until: now + hours * H, since };
+      arm = { at: now, until: now + hours * H, since, seq: keep ? arm.seq : step };
       trace.push(`arm ${hours}h`);
       continue;
     }
@@ -95,14 +109,14 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
     };
     let oracleFire = false;
     if (event.type === 'Stop' && armActive && bgEmptyNow) {
-      const selfAfter = [...h, { kind: 'Stop', at: now, bgEmpty: true, msg: event.lastAssistantMessage, blocked: false }];
+      const selfAfter = [...h, { kind: 'Stop', step, bgEmpty: true, msg: event.lastAssistantMessage, blocked: false }];
       oracleFire = signaledAtEnd(selfAfter) && live().filter((o) => o !== id).every((o) => {
         const oh = history[o];
         const ol = oh[oh.length - 1];
         if (ol && ol.kind !== 'Stop') return false; // 作業中・上限待ち
         if (ol && !ol.bgEmpty) return false; // 背景の作業を残して止まった(予約の前でも、再開して作業が続く)
         if (ol && ol.blocked) return false; // 確認を求められて返事を書いている最中(ターンの途中。予約し直しの前でも)
-        const worked = oh.some((e) => e.at >= arm.since);
+        const worked = oh.some((e) => e.step > arm.seq);
         return !worked || signaledAtEnd(oh);
       });
     }
@@ -121,15 +135,15 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
 
     // --- 正解側の履歴を進める ---
     if (event.type === 'SessionEnd') delete history[id];
-    else if (event.type === 'Stop') h.push({ kind: 'Stop', at: now, bgEmpty: bgEmptyNow, msg: event.lastAssistantMessage, blocked: r.block !== null });
-    else h.push({ kind: event.type, at: now });
+    else if (event.type === 'Stop') h.push({ kind: 'Stop', step, bgEmpty: bgEmptyNow, msg: event.lastAssistantMessage, blocked: r.block !== null });
+    else h.push({ kind: event.type, step });
     if (fired) arm = null;
     if (r.block) totalBlocks++;
     if (fired) totalFires++;
 
     // --- 規則 ---
     const where = `seed=${seed} step=${step}\n${trace.join('\n')}`;
-    if (r.fire !== oracleFire) fail(`発動の判定が正解と食い違う(実装 ${r.fire} / 正解 ${oracleFire})\n${where}`);
+    if (rolledBack ? r.fire && !oracleFire : r.fire !== oracleFire) fail(`発動の判定が正解と食い違う(実装 ${r.fire} / 正解 ${oracleFire})\n${where}`);
     if (r.fire && event.type !== 'Stop') fail(`Stop 以外で発動した\n${where}`);
     if (r.fire && !armActive) fail(`予約が無いか期限切れなのに発動した\n${where}`);
     if (r.fire && !bgEmptyNow) fail(`背景の作業が残っているのに発動した\n${where}`);
@@ -144,5 +158,5 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
 
 check(`乱数のイベント列 ${CASES} 本 × ${STEPS} 手で規則を破らない(SEED=${SEED})`, firstFailure === null, firstFailure);
 // 発動も確認も一度も起きない生成器では、上の検査が素通りしているだけになる
-check(`発動(${totalFires} 回)と確認(${totalBlocks} 回)が十分な回数起きている`, totalFires >= 50 && totalBlocks >= 200);
+check(`発動(${totalFires} 回)と確認(${totalBlocks} 回)と時計の巻き戻り(${totalRollbacks} 回)が十分な回数起きている`, totalFires >= 50 && totalBlocks >= 200 && totalRollbacks >= 100);
 report();

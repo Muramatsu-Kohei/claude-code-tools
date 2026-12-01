@@ -95,8 +95,8 @@ const MANUAL = [
   ['hook.js', 'state.loadOwn(dir, input.session_id)', 'state.load(dir)', '作業中の記録を書くイベントでも全体を読む(他の記録が読めないと書き損ねる)'],
   ['state.js', '  for (let i = 0; i < WRITE_TRIES; i++) {', '  return writeJson(file, record);\n  for (let i = 0; i < WRITE_TRIES; i++) {', '自分の記録の書き込みを 1 回で諦める(前回の合図が残る)'],
   ['state.js', 'fs.linkSync(taken, armedFile)', 'fs.renameSync(taken, armedFile)', '消費しかけた予約を戻すとき新しい予約を上書きする'],
-  ['cli.js', 'if (!force && active) {', "if (!force && active === 'busy') {", 'forget の歯止めを busy だけにする(waiting / paused / 確認中 / unreadable を消させる)'],
-  ['cli.js', 'if (!force && active) {', "if (!force && active && !(active === 'busy' && Date.now() - s.updatedAt >= 30 * 60000)) {", '古い busy を経過時間だけで forget させる(承認待ち・長いツール呼び出しを消す)'],
+  ['cli.js', 'if (!force && hold) {', "if (!force && hold === 'busy') {", 'forget の歯止めを busy だけにする(waiting / paused / 確認中 / unreadable を消させる)'],
+  ['cli.js', 'if (!force && hold) {', "if (!force && hold && !(hold === 'busy' && Date.now() - s.updatedAt >= 30 * 60000)) {", '古い busy を経過時間だけで forget させる(承認待ち・長いツール呼び出しを消す)'],
   ['cli.js', "s.signaled === true ? '合図あり'", "s.signaled ? '合図あり'", 'status の合図の表示を判定と違う基準にする'],
   ['cli.js', 'const since = prev !== null && !armProblem(prev, now) ? armSince(prev) : now;', 'const since = now;', '予約の更新で起点を今に動かす(前の予約の下で待っているセッションを素通しする)'],
   ['decide.js', "if (armErr === 'arm-in-future') s.lastStopAt = state.armed.armedAt;", '', '時計の巻き戻り中の Stop を今の時刻で記録する(追いついた後に予約前に見える)'],
@@ -104,13 +104,25 @@ const MANUAL = [
   ['state.js', 'const LOCK_STALE_MS = 10000;', 'const LOCK_STALE_MS = 2000;', 'ロックの残骸判定をフックの timeout より短くする(動いているフックのロックを奪う)'],
   ['cli.js', '    status(dir, now);\n  } catch (e) {', '    status(dir, now);\n  } catch (e) {\n    throw e;', '予約の直後の一覧の失敗で確認の文を出さずに終わる'],
   ['cli.js', '    const prev = state.loadArm(dir);', '    const prev = state.load(dir).armed;', '予約が sessions/ の読み取りの失敗で止まる'],
-  ['cli.js', 'ids.some((id) => activeReason(sessions[id]))', "ids.some((id) => sessions[id].status !== 'idle')", 'status の案内を status だけで決める(確認中のまま止まったセッションに案内しない)'],
+  ['cli.js', 'ids.some((id) => holdReason(sessions[id], since))', "ids.some((id) => sessions[id].status !== 'idle')", 'status の案内を status だけで決める(確認中のまま止まったセッションに案内しない)'],
+  ['cli.js', 'ids.some((id) => holdReason(sessions[id], since))', 'ids.some((id) => holdReason(sessions[id], null))', 'status の案内に予約後に合図していない記録を数えない'],
+  ['cli.js', "  const hold = holdReason(s, armProblem(armed, now) ? null : armSince(armed));", '  const hold = holdReason(s, null);', 'forget の歯止めに予約後に合図していない記録を数えない(返事待ちを --force なしで消す)'],
+  ['cli.js', "  const hold = holdReason(s, armProblem(armed, now) ? null : armSince(armed));", '  const hold = holdReason(s, armed ? armSince(armed) : null);', '期限切れの予約でも予約後に合図していない記録を数える(発動しない記録を消させない)'],
+  // holdReason の unsignaled は return の三項演算子なので自動の変異の対象外。以前の onStop の reasons.push の行に
+  // 自動で掛かっていた 3 通りをここで掛ける
+  ['decide.js', "return workedSince(o, since) && !(o.confirm === 'answered' && o.signaled === true) ? 'unsignaled'", "return false ? 'unsignaled'", '予約後に合図していない記録で止めない'],
+  ['decide.js', "return workedSince(o, since) && !(o.confirm === 'answered' && o.signaled === true) ? 'unsignaled'", "return true && !(o.confirm === 'answered' && o.signaled === true) ? 'unsignaled'", '予約前に止まった記録も合図なしとして止める'],
+  ['decide.js', "return workedSince(o, since) && !(o.confirm === 'answered' && o.signaled === true) ? 'unsignaled'", "return workedSince(o, since) && true ? 'unsignaled'", '合図した記録も止める'],
+  ['cli.js', "holdReason(s, since) === 'unsignaled' ? '合図なし' : ''", "''", 'status で確認を経ずに予約後の作業を終えた記録を「合図なし」と出さない'],
+  ['cli.js', 'const since = prev !== null && !armProblem(prev, now) ? armSince(prev) : now;', 'const since = prev !== null && !armProblem(prev, now) ? prev.since : now;', '予約の更新で since をそのまま引き継ぐ(旧形式・壊れた since の予約で起点が今に倒れる)'],
+  ['decide.js', '  if (since === null) return null;\n', '','holdReason が予約の無いときも since を比べる'],
   ['cli.js', 'const v = fs.existsSync(armedFile);', 'const v = state.load(dir).armed !== null;', 'cancel が sessions/ の読み取りの失敗で予約を消さずに終わる'],
   ['decide.js', 'if (event.headless === true) return', 'if (false) return', 'headless の Stop にも確認を求める'],
   ['hook.js', "headless: /^(sdk|print)/.test(process.env.CLAUDE_CODE_ENTRYPOINT || ''),", 'headless: false,', 'headless を見分けない'],
   ['state.js', "  const sessions = Object.create(null);\n  let names", "  const sessions = {};\n  let names", '__proto__ という ID の記録が走査から消える'],
   ['cli.js', '  const lock = state.acquireLock(dir);\n  try {\n    return fn(lock !== null);', '  const lock = null;\n  try {\n    return fn(lock !== null);', '予約の書き換えでロックを取らない'],
-  ['state.js', '  fs.writeFileSync(file, JSON.stringify(record, null, 2));\n}', '}', '再試行を使い切ったら直接書かずに諦める(前回の合図が残る)'],];
+  ['state.js', '  fs.writeFileSync(file, JSON.stringify(record, null, 2));\n}', '}', '再試行を使い切ったら直接書かずに諦める(前回の合図が残る)'],
+];
 
 function copyTree(src, dst) {
   fs.mkdirSync(dst, { recursive: true });

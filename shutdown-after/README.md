@@ -129,7 +129,7 @@ $ shutdown-after status
 | `shutdown-after [--hours N]` | 予約する(既に予約があれば期限を更新)。`N` は 0 より大きく 24 以下、既定 12 |
 | `shutdown-after cancel` | 予約を取り消す |
 | `shutdown-after status` | 予約・セッションの一覧・直近の Stop の判定とその理由を表示する |
-| `shutdown-after forget <session_id> [--force]` | 異常終了した・中断したまま離れたセッションの記録を消す。作業中を示す記録(`busy`・`waiting`・`paused`・確認中・`unreadable`)は、経過時間に関係なく `--force` が要る(権限の承認待ちや長いツール呼び出しでも更新時刻は止まるので、経過時間では異常終了と区別できない)。`status` の経過時間を見て判断する |
+| `shutdown-after forget <session_id> [--force]` | 異常終了した・中断したまま離れたセッションの記録を消す。発動を止めている記録(`busy`・`waiting`・`paused`・確認中・`unreadable`、有効な予約の下で作業して合図していないもの)は、経過時間に関係なく `--force` が要る(権限の承認待ちや長いツール呼び出しでも更新時刻は止まるので、経過時間では異常終了と区別できない)。`status` の経過時間を見て判断する |
 
 Claude Code の中からは `! shutdown-after` で打つ。
 
@@ -150,7 +150,7 @@ Claude Code の中からは `! shutdown-after` で打つ。
 | `background-tasks` / `session-crons` | 背景の作業が残っている(`waiting` にした)。`-missing` は入力に欄が無かった |
 | `confirm-requested` | 完了の確認を求めた(Claude に `block` を返した) |
 | `no-signal` / `already-answered` | 確認への応答が合図でなかった / 確認の応答の後にもう一度 Stop が来た |
-| `other-busy:<id>` / `other-waiting:<id>` / `other-paused:<id>` / `other-confirming:<id>` / `other-unreadable:<id>` / `other-unsignaled:<id>` | ほかのセッションが止めている(`confirming` は確認への返事の途中) |
+| `other-busy:<id>` / `other-waiting:<id>` / `other-paused:<id>` / `other-confirming:<id>` / `other-unreadable:<id>` / `other-unsignaled:<id>` | ほかのセッションが止めている(`confirming` は確認への返事の途中、`unsignaled` は予約後に作業して合図していない。質問して返事を待っているなど) |
 | `headless` | headless 実行(`claude -p`)の Stop なので確認を求めず、発動もしない |
 | `lock-unavailable` | 他の判定がロックを握っていて取れなかったので、発動だけを諦めた |
 | `all-conditions-met` | 発動した(試験モードでは直後に `would-fire` を記録) |

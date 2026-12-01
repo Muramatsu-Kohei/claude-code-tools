@@ -147,6 +147,39 @@ const sb = makeSandbox('hook');
     sb.cli();
     const fresh = sb.readJson('armed.json');
     check('期限切れの予約の後の予約: since は今', fresh.since === fresh.armedAt, JSON.stringify(fresh));
+    // since の無い(旧形式の)予約・since が armedAt より後の壊れた予約からの更新は、旧 armedAt を起点にする。
+    // prev.since をそのまま引き継ぐと undefined や壊れた値が書かれ、decide 側で起点が今に倒れて素通しする
+    const t = Date.now() - 3600000;
+    for (const [label, prevArm] of [['since の無い予約', { armedAt: t, expiresAt: t + 6 * 3600000, action: 'shutdown' }], ['since が armedAt より後の予約', { armedAt: t, expiresAt: t + 6 * 3600000, action: 'shutdown', since: t + 60000 }]]) {
+      sb.writeRaw('armed.json', JSON.stringify(prevArm));
+      sb.cli('--hours', '3');
+      const upd = sb.readJson('armed.json');
+      check(`予約の更新: ${label}からは旧 armedAt を起点にする`, upd.since === t && upd.armedAt > t, JSON.stringify(upd));
+    }
+  }
+  // 予約後に作業して合図していない idle の記録(質問して返事を待っているなど)は発動を止めるので、forget の歯止めと
+  // status の案内の対象にする。予約が無ければ(期限切れ・取り消し後)止めないので --force なしで消せる
+  {
+    const now = Date.now();
+    sb.writeRaw('armed.json', JSON.stringify({ armedAt: now - 3600000, expiresAt: now + 3600000, action: 'shutdown', since: now - 3600000 }));
+    const asking = { status: 'idle', confirm: 'answered', signaled: false, lastStopAt: now - 60000, updatedAt: now - 60000 };
+    const plain = { status: 'idle', confirm: 'none', signaled: false, lastStopAt: now - 60000, updatedAt: now - 60000 };
+    sb.writeRaw('sessions/asking.json', JSON.stringify(asking));
+    sb.writeRaw('sessions/plain.json', JSON.stringify(plain));
+    const st = sb.cli('status').stdout;
+    check('status: 予約後に合図していない idle の記録に「合図なし」と案内を出す', /asking\s+idle\s+\S+ 分前\s+合図なし/.test(st) && /plain\s+idle\s+\S+ 分前\s+合図なし/.test(st) && st.includes('予約後に合図なし'), st);
+    const fa = sb.cli('forget', 'asking');
+    check('forget: 予約後に合図していない記録は --force なしでは断る', fa.status === 1 && fa.stderr.includes('まだ合図していない') && sb.readJson('sessions/asking.json') !== undefined, JSON.stringify(fa));
+    const fp = sb.cli('forget', 'plain');
+    check('forget: 確認を経ずに予約後の作業を終えた記録も --force なしでは断る', fp.status === 1 && sb.readJson('sessions/plain.json') !== undefined, JSON.stringify(fp));
+    // 期限切れの予約が残っている場合(取り消しと違い armed.json はある)も、発動しないので数えない
+    sb.writeRaw('armed.json', JSON.stringify({ armedAt: now - 3 * 3600000, expiresAt: now - 3600000, action: 'shutdown', since: now - 3 * 3600000 }));
+    const st2 = sb.cli('status').stdout;
+    check('status: 予約が期限切れなら、返事待ちの記録だけでは案内を出さない', !st2.includes('発動しない') && !/plain\s+idle\s+\S+ 分前\s+合図なし/.test(st2), st2);
+    check('forget: 予約が期限切れなら返事待ちの記録は --force なしで消せる', sb.cli('forget', 'asking').status === 0 && sb.readJson('sessions/asking.json') === undefined);
+    sb.cli('cancel');
+    check('forget: 予約を取り消した後も --force なしで消せる', sb.cli('forget', 'plain').status === 0 && sb.readJson('sessions/plain.json') === undefined);
+    sb.cli();
   }
   // 取り消しは、ロックが持たれていても(待ち切れなくても)行う。発動しない側の操作なので諦めない
   sb.writeRaw('lock', 'held-by-other');
@@ -234,7 +267,7 @@ const sb = makeSandbox('hook');
   sb.cli();
   sb.writeRaw('sessions/C.json', JSON.stringify(confirming));
   const st = sb.cli('status').stdout;
-  check('status: 確認中のまま止まったセッション(idle と表示)にも forget の案内を出す', /C\s+idle/.test(st) && st.includes('確認中 / unreadable が残っている間は発動しない'), st);
+  check('status: 確認中のまま止まったセッション(idle と表示)にも forget の案内を出す', /C\s+idle/.test(st) && st.includes('確認中 / unreadable / 予約後に合図なし のセッションが残っている間は発動しない'), st);
   const fc = sb.cli('forget', 'C');
   check('forget: 確認への返事の途中のセッションは、古くても --force なしでは断る', fc.status === 1 && fc.stderr.includes('--force') && sb.readJson('sessions/C.json') !== undefined, JSON.stringify(fc));
 
