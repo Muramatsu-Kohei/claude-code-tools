@@ -119,6 +119,47 @@ function consumeArm(dir, expectedArmedAt) {
   return true;
 }
 
+// 「状態を読む → 判定 → 書く」を全セッションで 1 本ずつにするロック。無いと、2 つのセッションがほぼ同時に
+// 合図したとき、どちらも相手の合図が書かれる前の状態を読んで発動せず、そのまま発動の機会が来なくなる。
+// 取れなければ null を返し、呼び出し側は発動だけを諦める(作業中の記録は書く。記録を落とす方が危ない)。
+// 保持はミリ秒単位なので、LOCK_STALE_MS を過ぎたロックは異常終了の残骸とみなして奪う。奪い合いが重なると
+// 2 つが同時に持ちうるが、そのときはロックが無いのと同じで、予約の消費(consumeArm)が二重の発動を防ぐ
+const LOCK_STALE_MS = 3000;
+const LOCK_WAIT_MS = 1000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function acquireLock(dir) {
+  const file = path.join(dir, 'lock');
+  const token = `${process.pid}-${Date.now()}-${Math.random()}`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    return null;
+  }
+  while (Date.now() < deadline) {
+    try {
+      fs.writeFileSync(file, token, { flag: 'wx' });
+      return { file, token };
+    } catch (e) {
+      if (e.code !== 'EEXIST') return null;
+    }
+    try {
+      if (Date.now() - fs.statSync(file).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(file); continue; }
+    } catch { /* 持ち主が手放した直後。もう一度取りにいく */ }
+    sleep(20);
+  }
+  return null;
+}
+
+// 自分のロックのときだけ消す(奪われた後に他人のロックを消さない)
+function releaseLock(lock) {
+  if (!lock) return;
+  try {
+    if (fs.readFileSync(lock.file, 'utf8') === lock.token) fs.unlinkSync(lock.file);
+  } catch { /* 残れば LOCK_STALE_MS 後に奪われる */ }
+}
+
 // 判定の記録。失敗しても判定には影響させない(記録のために発動を止めることも、進めることもしない)。
 // 1 MB を超えたら 1 世代だけ残して切り替える
 function appendLog(dir, entry) {
@@ -141,4 +182,4 @@ function readLogTail(dir, n) {
   }
 }
 
-module.exports = { baseDir, paths, load, writeSession, writeArm, removeFile, consumeArm, appendLog, readLogTail };
+module.exports = { baseDir, paths, load, writeSession, writeArm, removeFile, consumeArm, acquireLock, releaseLock, appendLog, readLogTail };

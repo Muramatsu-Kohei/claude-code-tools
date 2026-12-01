@@ -61,6 +61,25 @@ const sb = makeSandbox('hook');
   check('B も合図したら発動する', sb.fires() === 1);
 }
 
+// --- ツール呼び出しで作業中を記録し直す(入力の記録を取りこぼしたセッションを見落とさない)---
+{
+  sb.reset();
+  // B は予約前に終わって idle。その後の入力の記録を取りこぼしたまま作業している(フックの失敗など)
+  sb.hook(ev.prompt('B'));
+  sb.hook(ev.stop('B', 'x'));
+  sb.cli();
+  sb.hook(ev.prompt('A'));
+  const before = sb.log().length;
+  const t = sb.hook({ hook_event_name: 'PreToolUse', session_id: 'B', tool_name: 'Bash', tool_input: { command: 'ls' } });
+  check('PreToolUse: 何も出力しない(ツール呼び出しを止めない)', t.status === 0 && t.stdout === '', JSON.stringify(t));
+  check('PreToolUse: idle だった B を busy に戻す', sb.readJson('sessions/B.json').status === 'busy');
+  sb.hook({ hook_event_name: 'PreToolUse', session_id: 'B', tool_name: 'Read' });
+  check('2 回目の PreToolUse は記録もログも書かない', sb.log().length === before + 1, String(sb.log().length - before));
+  sb.hook(ev.stop('A', 'x'));
+  sb.hook(ev.stop('A', SIGNAL));
+  check('ツールを使っている B がいる間は、A が合図しても発動しない', sb.fires() === 0 && sb.log().some((e) => e.reasons.includes('other-busy:B')));
+}
+
 // --- 背景の作業・上限・セッション終了 ---
 {
   sb.reset();
@@ -82,8 +101,17 @@ const sb = makeSandbox('hook');
 {
   sb.reset();
   sb.hook(ev.prompt('dead'));
-  const f = sb.cli('forget', 'dead');
-  check('forget で busy のまま残った記録を消せる', f.status === 0 && sb.readJson('sessions/dead.json') === undefined, JSON.stringify(f));
+  const recent = sb.cli('forget', 'dead');
+  check('forget: 30 分以内に busy になった記録は --force なしでは断る', recent.status === 1 && recent.stderr.includes('--force') && sb.readJson('sessions/dead.json') !== undefined, JSON.stringify(recent));
+  const f = sb.cli('forget', 'dead', '--force');
+  check('forget --force で消せる', f.status === 0 && sb.readJson('sessions/dead.json') === undefined, JSON.stringify(f));
+  sb.writeRaw('sessions/old.json', JSON.stringify({ status: 'busy', updatedAt: Date.now() - 2 * 3600000 }));
+  sb.cli();
+  const o = sb.cli('forget', 'old');
+  check('forget: 古い busy は --force なしで消せ、予約が残っていることを知らせる', o.status === 0 && sb.readJson('sessions/old.json') === undefined && o.stdout.includes('予約が残っている'), JSON.stringify(o));
+  sb.cli('cancel');
+  check('forget: 記録の無い ID は終了 1', sb.cli('forget', 'nobody').status === 1);
+  check('予約の出力に、作業中のセッションが載っているかの確認を促す文がある', (() => { const r = sb.cli(); sb.cli('cancel'); return r.stdout.includes('busy / waiting で載っているか'); })());
   fs.writeFileSync(path.join(sb.home, 'keep.json'), '{}');
   const bad = sb.cli('forget', '../../keep');
   check('forget はパスを含む ID を断る(sessions/ の外を消さない)', bad.status === 1 && fs.existsSync(path.join(sb.home, 'keep.json')), JSON.stringify(bad));
@@ -133,6 +161,49 @@ const sb = makeSandbox('hook');
   check('HOME が無い: 何もせず終了 0', noHome.status === 0 && noHome.stdout === '', JSON.stringify(noHome));
 }
 
+// --- ロック: 握られていれば発動だけを諦め、異常終了の残骸なら奪う ---
+{
+  const prepare = () => {
+    sb.reset();
+    sb.cli();
+    const now = Date.now();
+    sb.writeRaw('sessions/A.json', JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: now, updatedAt: now }));
+  };
+  prepare();
+  sb.writeRaw('lock', 'someone-else');
+  const held = sb.hook(ev.stop('A', SIGNAL));
+  check('ロックが握られている: 発動せず lock-unavailable を記録、セッションの記録は書く', held.status === 0 && sb.fires() === 0 && sb.log().some((e) => e.reasons && e.reasons.includes('lock-unavailable')) && sb.readJson('sessions/A.json').confirm === 'answered', JSON.stringify(held));
+  check('他人のロックは消さない', fs.readFileSync(path.join(sb.dir, 'lock'), 'utf8') === 'someone-else');
+  prepare();
+  sb.writeRaw('lock', 'crashed');
+  const old = new Date(Date.now() - 10000);
+  fs.utimesSync(path.join(sb.dir, 'lock'), old, old);
+  sb.hook(ev.stop('A', SIGNAL));
+  check('古いロック(異常終了の残骸)は奪って発動し、自分のロックは手放す', sb.fires() === 1 && !fs.existsSync(path.join(sb.dir, 'lock')));
+}
+
+// --- 同時に合図しても取りこぼさない(ロックで 1 本ずつ判定するので、最後の 1 つが他の合図を読める)---
+{
+  const { spawn } = require('child_process');
+  const ids = ['A', 'B', 'C', 'D'];
+  const runRound = () => {
+    sb.reset();
+    sb.cli();
+    const now = Date.now();
+    for (const id of ids) sb.writeRaw(`sessions/${id}.json`, JSON.stringify({ status: 'idle', confirm: 'requested', signaled: false, lastStopAt: now, updatedAt: now }));
+    return Promise.all(ids.map((id) => new Promise((resolve) => {
+      const p = spawn(process.execPath, [path.join(__dirname, '..', 'hook.js')], { env: { ...process.env, USERPROFILE: sb.home, HOME: sb.home }, windowsHide: true });
+      p.on('close', resolve);
+      p.stdin.end(JSON.stringify(ev.stop(id, SIGNAL)));
+    }))).then(() => sb.fires());
+  };
+  module.exports.concurrentSignals = (async () => {
+    const results = [];
+    for (let i = 0; i < 5; i++) results.push(await runRound());
+    check(`4 セッションが同時に合図: 毎回ちょうど 1 回発動する(${results.join(',')})`, results.every((n) => n === 1));
+  })();
+}
+
 // --- 予約の消費は同時に走っても 1 つだけが成功する ---
 // 各フックは自分の記録を書く前に全体を読むので、decide が 2 つ同時に fire を返す並びは作りにくい。
 // 最後の砦である consumeArm(rename)を直接 8 プロセスで同時に叩き、成功が 1 つだけかを見る
@@ -153,7 +224,7 @@ const sb = makeSandbox('hook');
       p.on('close', () => resolve(out));
     }))).then((outs) => { winners.push(outs.filter((o) => o === 'true').length); return i + 1 < rounds ? round(i + 1) : null; });
   };
-  round(0).then(() => {
+  module.exports.concurrentSignals.then(() => round(0)).then(() => {
     check(`同時に 8 プロセスが予約を消費: 成功は毎回ちょうど 1 つ(${winners.join(',')})`, winners.every((n) => n === 1));
     // 判定と消費の間に予約し直された場合は、消費せずに戻す
     sb.reset();

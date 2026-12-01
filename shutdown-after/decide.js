@@ -12,14 +12,18 @@
 // Claude に返させる完了の合図。前後の空白を除いて完全一致したときだけ合図とみなす
 // (部分一致にすると、質問の文中で合図を引用しただけの応答を完了と誤認しうる)。
 const SIGNAL = 'SHUTDOWN-AFTER: DONE';
+// 合図を返してはいけない場面を列挙する。切り離して起動したプロセスや再開の予定は Claude Code の
+// 背景の作業(background_tasks / session_crons)に現れないことがあり、フックからは見えないため
 const CONFIRM_PROMPT =
   `shutdown-after の予約中です(作業がすべて終わると PC が自動でシャットダウンします)。` +
   `依頼された作業が完了しているなら、「${SIGNAL}」とだけ返してください。` +
-  `ユーザーの入力や判断が必要なら、合図は返さずにそれを質問してください。`;
+  `次のどれかに当たるなら合図は返さず、状況を説明してください: ユーザーの入力や判断が必要 / ` +
+  `起動したまま動き続けているプロセス(サーバー・検証・ダウンロードなど)がある / 後で再開する予定がある。`;
 // 予約の有効期限の上限。CLI は 24 時間までしか受け付けないので、それを超える期限は
 // 状態ファイルの破損か手書きとみなす(前回の予約の消し忘れで次のセッションが落ちるのを防ぐ期限を骨抜きにしない)。
 const MAX_ARM_MS = 24 * 3600 * 1000;
-const CONFIRMS = ['none', 'requested', 'answered'];
+const HEARTBEAT_MS = 5 * 60000;
+const CONFIRMS =['none', 'requested', 'answered'];
 
 const isTime = (v) => Number.isFinite(v) && v > 0;
 const validSessionId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
@@ -69,6 +73,20 @@ function decide(state, event, now) {
     // API エラー・使用量上限。上限からの自動再開を待つので発動を止める側に数える
     case 'StopFailure':
       return result(['paused'], { ...prev, status: 'paused', updatedAt: now, confirm: 'none', signaled: false });
+    // ツール呼び出しのたびに作業中を記録し直す。UserPromptSubmit の取りこぼし(フックの失敗・発火しない
+    // 入力経路)や、他の Stop フックの block で Stop の後も作業が続く場合に、idle に見えたままになるのを防ぐ。
+    // 確認を求めた直後の作業(応答の前にツールを使う)は往復を保つ。初期化すると次の Stop でまた確認を求め、
+    // block が連鎖する。合図の後の作業は合図を古くするので往復を初期化する
+    case 'PreToolUse': {
+      const raw = sessions[event.sessionId];
+      const confirm = prev.confirm === 'requested' ? 'requested' : 'none';
+      // 記録が変わらないときは書かない(ツール呼び出しごとの書き込みとログを避ける)。updatedAt は
+      // forget の「最近まで作業していたか」の判定に使うので、HEARTBEAT_MS ごとには書き直す
+      if (raw && raw.status === 'busy' && raw.confirm === confirm && raw.signaled === false && now - raw.updatedAt < HEARTBEAT_MS) {
+        return result(['heartbeat-unchanged'], undefined);
+      }
+      return result(['busy'], { ...prev, status: 'busy', updatedAt: now, confirm, signaled: false });
+    }
     case 'SessionEnd':
       return result(['session-end'], null);
     case 'Stop':
@@ -88,12 +106,18 @@ function onStop(state, sessions, event, prev, now) {
     s.signaled = typeof event.lastAssistantMessage === 'string' && event.lastAssistantMessage.trim() === SIGNAL;
   }
   const armErr = armProblem(state && state.armed, now);
-  if (armErr) return { fire: false, reasons: [armErr], session: s, block: null };
 
-  // バックグラウンドの作業が残っていれば、完了通知で再開してからもう一度 Stop が来る。そこで改めて
-  // 確認するため確認の往復を初期化する。入力に欄が無い(古い版など)ときも残っているとみなす
+  // バックグラウンドの作業か定時タスクが残っていれば waiting にする。busy / paused と同じく、予約の前後に
+  // 関係なく他のセッションの発動も止める(予約前に背景の作業を残して止まったセッションが idle に見え、
+  // 作業の途中で落ちる穴があった)。完了通知で再開してもう一度 Stop が来たら改めて確認するため、
+  // 確認の往復は初期化する。予約が無くても記録するのは、後から予約したときに正しく見えるようにするため。
+  // 入力に欄が無い(古い版など)ときも残っているとみなす
   const bgProblem = pendingWork(event.backgroundTasks, 'background-tasks') || pendingWork(event.sessionCrons, 'session-crons');
-  if (bgProblem) return { fire: false, reasons: [bgProblem], session: { ...s, confirm: 'none' }, block: null };
+  if (bgProblem) {
+    const reasons = armErr ? [armErr, bgProblem] : [bgProblem];
+    return { fire: false, reasons, session: { ...s, status: 'waiting', confirm: 'none' }, block: null };
+  }
+  if (armErr) return { fire: false, reasons: [armErr], session: s, block: null };
 
   if (s.confirm === 'none') {
     return { fire: false, reasons: ['confirm-requested'], session: { ...s, confirm: 'requested' }, block: CONFIRM_PROMPT };

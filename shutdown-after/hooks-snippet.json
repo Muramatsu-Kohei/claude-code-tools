@@ -1,6 +1,9 @@
 {
-  "_comment": "~/.claude/settings.json の hooks にマージする(既存の配列には要素として追加)。CLAUDE_CONFIG_DIR で設定を分けている場合は、それぞれの settings.json に入れる。command のパスは自分の置き場所に書き換えること。",
+  "_comment": "~/.claude/settings.json の hooks にマージする(既存の配列には要素として追加)。CLAUDE_CONFIG_DIR で設定を分けている場合は、それぞれの settings.json に入れる。command のパスは自分の置き場所に書き換えること。PreToolUse はツール呼び出しのたびに作業中を記録し直すためのもので、matcher を付けず全ツールで動かす。",
   "hooks": {
+    "PreToolUse": [
+      { "hooks": [{ "type": "command", "command": "node C:/claude/ClaudeCode/shutdown-after/hook.js", "timeout": 5 }] }
+    ],
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "node C:/claude/ClaudeCode/shutdown-after/hook.js", "timeout": 5 }] }
     ],

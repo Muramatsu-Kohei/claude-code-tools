@@ -23,6 +23,17 @@ function readInput() {
 function main(dir) {
   const input = readInput();
   if (!input) return;
+  // 発動しうるのは Stop だけなので、ロックは Stop の判定にだけ使う。作業中の記録(UserPromptSubmit・
+  // PreToolUse など)はロックを待たずに書く。待って書き損ねる方が危ないのと、ツール呼び出しごとに待たせないため
+  const lock = input.hook_event_name === 'Stop' ? state.acquireLock(dir) : null;
+  try {
+    decideAndWrite(dir, input, lock !== null);
+  } finally {
+    state.releaseLock(lock);
+  }
+}
+
+function decideAndWrite(dir, input, locked) {
   const now = Date.now();
   const st = state.load(dir);
   const event = {
@@ -33,13 +44,16 @@ function main(dir) {
     lastAssistantMessage: input.last_assistant_message,
   };
   const r = decide(st, event, now);
+  // ロックが取れなければ、他のフックと同時に読んだ状態かもしれないので発動だけを諦める
+  if (r.fire && !locked) Object.assign(r, { fire: false, reasons: ['lock-unavailable'] });
   // 自分のセッションの記録を先に書く。ここで失敗したら投げて発動に進まない
   if (r.session !== undefined) state.writeSession(dir, event.sessionId, r.session);
   const fired = r.fire && state.consumeArm(dir, st.armed.armedAt);
   // 「実機で確かめること」の材料。応答の本文は記録しない(会話の中身をログに残さない)。
   // 背景の作業は欄の有無と件数だけを残す(欄が来るかどうか自体を確かめたい)
   const count = (v) => (Array.isArray(v) ? v.length : typeof v);
-  state.appendLog(dir, {
+  // PreToolUse は記録が変わったときだけ残す(ツール呼び出しごとに 1 行増えるのを避ける)
+  if (event.type !== 'PreToolUse' || r.session !== undefined) state.appendLog(dir, {
     event: event.type,
     session: event.sessionId,
     fire: r.fire,

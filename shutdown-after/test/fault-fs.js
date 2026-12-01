@@ -11,11 +11,11 @@
 // SA_FAULT が無ければ何もしない。
 const fs = require('fs');
 
-// 状態ファイルの判定に関わる呼び出し。log.jsonl だけが使う appendFileSync / statSync は対象外
+// 状態ファイルの判定とロックに関わる呼び出し。log.jsonl だけが使う appendFileSync は対象外
 // (記録の失敗は判定に影響させない設計で、state.js の appendLog が握りつぶす)。fault.test.js が
 // 本体の fs 呼び出しとこの一覧を突き合わせ、増えた呼び出しの注入漏れを検出する
-const WRAPPED_CALLS = ['readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync', 'mkdirSync', 'readdirSync'];
-const EXEMPT_CALLS = ['appendFileSync', 'statSync'];
+const WRAPPED_CALLS = ['readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync', 'mkdirSync', 'readdirSync', 'statSync'];
+const EXEMPT_CALLS = ['appendFileSync'];
 
 if (process.env.SA_FAULT) {
   const spec = JSON.parse(process.env.SA_FAULT);

@@ -58,15 +58,19 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
     }
     const id = rng.pick(ids);
     const h = history[id];
-    const last = h[h.length - 1];
+    // ツール呼び出しを除いた直前のイベント(確認の往復はツール呼び出しをまたいで続く)
+    const prevReal = [...h].reverse().find((e) => e.kind !== 'PreToolUse');
     let event;
     if (roll < 0.17) event = { type: 'SessionEnd', sessionId: id };
     else if (roll < 0.2) event = { type: 'StopFailure', sessionId: id };
-    else if (roll < 0.45) event = { type: 'UserPromptSubmit', sessionId: id };
+    else if (roll < 0.4) event = { type: 'UserPromptSubmit', sessionId: id };
+    // ツール呼び出し。ターンの途中(確認を求めた直後の応答中も含む)のほか、idle に見えるセッションでも起こす
+    // (入力の取りこぼし・他の Stop フックによる継続を表す)
+    else if (roll < 0.52) event = { type: 'PreToolUse', sessionId: id };
     else {
       // 直前に確認を求められていれば合図を返すことが多い。求められていなくても合図の文字列を
       // 言うことがある(勝手に言った合図を数えないことを確かめる)
-      const asked = last && last.kind === 'Stop' && last.blocked;
+      const asked = prevReal && prevReal.kind === 'Stop' && prevReal.blocked;
       const r = rng.next();
       const msg = asked ? (r < 0.6 ? SIGNAL : r < 0.7 ? ` ${SIGNAL}\n` : 'どちらで進めますか?') : r < 0.2 ? SIGNAL : '完了しました。';
       const bgEmpty = rng.next() < 0.85;
@@ -78,10 +82,14 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
     const armActive = arm !== null && arm.at <= now && now < arm.until;
     const isSignal = (m) => typeof m === 'string' && m.trim() === SIGNAL;
     const bgEmptyNow = event.type === 'Stop' && event.backgroundTasks.length === 0 && event.sessionCrons.length === 0;
-    // あるセッションの「最後の入力以降」の Stop が [確認を求められた Stop, 背景なしで合図だけの Stop] で終わっているか
+    // あるセッションの履歴が [確認を求められた Stop, (ツール呼び出しだけ), 背景なしで合図だけの Stop] で終わっているか。
+    // 確認を求められてから応答するまでのツール呼び出しは数えてよい。合図の後のイベントは何であれ合図を無効にする
     const signaledAtEnd = (list) => {
       const n = list.length;
-      return n >= 2 && list[n - 1].kind === 'Stop' && list[n - 2].kind === 'Stop' && list[n - 2].blocked && list[n - 1].bgEmpty && isSignal(list[n - 1].msg);
+      if (n < 2 || list[n - 1].kind !== 'Stop' || !list[n - 1].bgEmpty || !isSignal(list[n - 1].msg)) return false;
+      let j = n - 2;
+      while (j >= 0 && list[j].kind === 'PreToolUse') j--;
+      return j >= 0 && list[j].kind === 'Stop' && list[j].blocked;
     };
     let oracleFire = false;
     if (event.type === 'Stop' && armActive && bgEmptyNow) {
@@ -90,6 +98,7 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
         const oh = history[o];
         const ol = oh[oh.length - 1];
         if (ol && ol.kind !== 'Stop') return false; // 作業中・上限待ち
+        if (ol && !ol.bgEmpty) return false; // 背景の作業を残して止まった(予約の前でも、再開して作業が続く)
         const worked = oh.some((e) => e.at >= arm.at);
         return !worked || signaledAtEnd(oh);
       });
@@ -118,11 +127,12 @@ for (let c = 0; c < CASES && !firstFailure; c++) {
     if (r.fire && event.type !== 'Stop') fail(`Stop 以外で発動した\n${where}`);
     if (r.fire && !armActive) fail(`予約が無いか期限切れなのに発動した\n${where}`);
     if (r.fire && !bgEmptyNow) fail(`背景の作業が残っているのに発動した\n${where}`);
-    if (r.fire && Object.entries(state.sessions).some(([o, s]) => o !== id && s.status !== 'idle')) fail(`busy / paused のセッションがあるのに発動した\n${where}`);
+    if (r.fire && Object.entries(state.sessions).some(([o, s]) => o !== id && s.status !== 'idle')) fail(`busy / paused / waiting のセッションがあるのに発動した\n${where}`);
+    if (r.fire && live().some((o) => o !== id && history[o].some((e, k, a) => k === a.length - 1 && e.kind === 'Stop' && !e.bgEmpty))) fail(`背景の作業を残したセッションがあるのに発動した\n${where}`);
     if (r.fire && armedBefore === null) fail(`予約の消費済みなのに発動した\n${where}`);
     if (fired && state.armed !== null) fail(`発動したのに予約が残っている\n${where}`);
     if (r.block && (!armActive || !bgEmptyNow)) fail(`予約が無効・背景の作業ありなのに確認を求めた\n${where}`);
-    if (r.block && last && last.kind === 'Stop' && last.blocked) fail(`確認を 2 回続けて求めた(Stop の block の連鎖)\n${where}`);
+    if (r.block && prevReal && prevReal.kind === 'Stop' && prevReal.blocked) fail(`確認を 2 回続けて求めた(Stop の block の連鎖)\n${where}`);
   }
 }
 

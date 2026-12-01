@@ -58,6 +58,9 @@ const OTHER = {
   busy: { status: 'busy', confirm: 'none', signaled: false, lastStopAt: NOW - 2 * H },
   busySignaled: { status: 'busy', confirm: 'answered', signaled: true, lastStopAt: NOW - 600000 },
   paused: { status: 'paused', confirm: 'none', signaled: false },
+  // 予約より前に背景の作業を残して止まった。予約後に作業していなくても発動を止める
+  waitingBefore: { status: 'waiting', confirm: 'none', signaled: false, lastStopAt: NOW - 2 * H },
+  waitingSignaled: { status: 'waiting', confirm: 'answered', signaled: true, lastStopAt: NOW - 600000 },
   unreadable: { status: 'unreadable' },
   notObject: null,
 };
@@ -102,7 +105,9 @@ for (const arm of Object.keys(ARMS)) {
             check(`${label}: fire=${want.fire}`, r.fire === want.fire, JSON.stringify(r), true);
             check(`${label}: block=${want.block}`, (r.block !== null) === want.block, JSON.stringify(r), true);
             check(`${label}: 発動したら理由は all-conditions-met だけ`, !r.fire || (r.reasons.length === 1 && r.reasons[0] === 'all-conditions-met'), JSON.stringify(r), true);
-            check(`${label}: Stop の後は idle`, r.session && r.session.status === 'idle' && r.session.lastStopAt === NOW, JSON.stringify(r), true);
+            // 背景の作業が残る(欄が無い・配列でないも含む)Stop の後は、予約の有無に関係なく waiting
+            const wantStatus = tasks === 'empty' && crons === 'empty' ? 'idle' : 'waiting';
+            check(`${label}: Stop の後は ${wantStatus}`, r.session && r.session.status === wantStatus && r.session.lastStopAt === NOW, JSON.stringify(r), true);
             check(`${label}: 理由が空でない`, Array.isArray(r.reasons) && r.reasons.length > 0, JSON.stringify(r), true);
           }
         }
@@ -119,10 +124,45 @@ for (const [type, status] of [['UserPromptSubmit', 'busy'], ['StopFailure', 'pau
   check(`${type}: ${status} になり、確認の往復を初期化する`, !r.fire && r.block === null && r.session.status === status && r.session.confirm === 'none' && r.session.signaled === false, JSON.stringify(r));
   check(`${type}: 前回の lastStopAt を保つ`, r.session.lastStopAt === SELF.answeredYes.lastStopAt);
 }
+// PreToolUse: ツール呼び出しのたびに作業中を記録し直す
+{
+  const ptu = (self) => decide({ armed: ARMS.ok, sessions: self === undefined ? {} : { s1: self } }, { type: 'PreToolUse', sessionId: 's1' }, NOW);
+  for (const name of ['absent', 'answeredYes', 'answeredNo', 'garbage']) {
+    const r = ptu(SELF[name]);
+    check(`PreToolUse(前回 ${name}): busy にして往復を初期化する`, !r.fire && r.block === null && r.session && r.session.status === 'busy' && r.session.confirm === 'none' && r.session.signaled === false, JSON.stringify(r));
+  }
+  const req = ptu(SELF.requested);
+  check('PreToolUse(確認を求めた直後): busy にするが往復は保つ(block を連鎖させない)', req.session && req.session.status === 'busy' && req.session.confirm === 'requested', JSON.stringify(req));
+  // 確認を求めた → ツールを使ってから合図、でも発動する
+  const after = decide({ armed: ARMS.ok, sessions: { s1: req.session } }, goodStopFor('s1'), NOW + 1000);
+  check('確認 → ツール呼び出し → 合図: 発動する', after.fire === true, JSON.stringify(after));
+  const fresh = { status: 'busy', confirm: 'none', signaled: false, updatedAt: NOW - 60000 };
+  check('PreToolUse(既に busy で最近更新): 書かない', ptu(fresh).session === undefined);
+  check('PreToolUse(busy だが更新が 5 分より前): updatedAt を書き直す', ptu({ ...fresh, updatedAt: NOW - 6 * 60000 }).session.updatedAt === NOW);
+  check('PreToolUse(busy で確認中): 書かない', ptu({ ...fresh, confirm: 'requested' }).session === undefined);
+  const idleBefore = { armed: ARMS.ok, sessions: { s1: SELF.requested, o1: OTHER.idleBefore } };
+  check('前提: 予約前から idle の o1 は発動を止めない', decide(idleBefore, goodStopFor('s1'), NOW).fire === true);
+  const o1 = decide(idleBefore, { type: 'PreToolUse', sessionId: 'o1' }, NOW).session;
+  const blocked = decide({ ...idleBefore, sessions: { ...idleBefore.sessions, o1 } }, goodStopFor('s1'), NOW);
+  check('idle に見えていた o1 がツールを使ったら(入力の取りこぼし・他フックによる継続)、発動を止める', !blocked.fire && blocked.reasons.includes('other-busy:o1'), JSON.stringify(blocked.reasons));
+}
+// 背景の作業を残した Stop の後は、背景の作業が終わった Stop で改めて確認を求める(往復を初期化しないと、
+// 合図の段階が古いまま残って二度と確認せず、落ちないまま終わる)
+{
+  const st0 = { armed: ARMS.ok, sessions: { s1: SELF.requested } };
+  const bg = decide(st0, { ...goodStopFor('s1'), backgroundTasks: [{ id: 't' }] }, NOW);
+  check('背景の作業を残した Stop: waiting にし、往復を初期化する', bg.session.status === 'waiting' && bg.session.confirm === 'none', JSON.stringify(bg));
+  const next = decide({ armed: ARMS.ok, sessions: { s1: bg.session } }, { ...goodStopFor('s1'), lastAssistantMessage: '終わりました' }, NOW + 1000);
+  check('背景の作業が終わった Stop: 改めて確認を求める', next.block !== null && !next.fire, JSON.stringify(next));
+}
+function goodStopFor(id) {
+  return { type: 'Stop', sessionId: id, backgroundTasks: [], sessionCrons: [], lastAssistantMessage: SIGNAL };
+}
+
 {
   const r = decide(armedState, { type: 'SessionEnd', sessionId: 's1' }, NOW);
   check('SessionEnd: 記録を消す(session=null)', !r.fire && r.session === null);
-  const u = decide(armedState, { type: 'PreToolUse', sessionId: 's1' }, NOW);
+  const u = decide(armedState, { type: 'Notification', sessionId: 's1' }, NOW);
   check('知らないイベント: 何も変えない', !u.fire && u.session === undefined && u.block === null);
 }
 
@@ -149,7 +189,7 @@ check('event が null でも例外を投げない', decide(firing, null, NOW).fi
 {
   const base = { armed: ARMS.ok, sessions: { s1: SELF.requested, a: OTHER.idleSignaled, b: OTHER.idleSignaled } };
   check('3 セッションとも合図済み: 発動する', decide(base, goodStop, NOW).fire === true);
-  for (const bad of ['idleUnsignaled', 'busy', 'paused', 'unreadable', 'idleRequested']) {
+  for (const bad of ['idleUnsignaled', 'busy', 'paused', 'waitingBefore', 'unreadable', 'idleRequested']) {
     const st = { ...base, sessions: { ...base.sessions, b: OTHER[bad] } };
     const r = decide(st, goodStop, NOW);
     check(`3 セッションのうち 1 つが ${bad}: 発動せず、理由にその ID が出る`, !r.fire && r.reasons.some((x) => x.endsWith(':b')), JSON.stringify(r.reasons));
