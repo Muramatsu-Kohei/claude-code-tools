@@ -21,9 +21,9 @@
 
 | ツール | 入口 | 置き方 |
 |---|---|---|
-| account-guard の `swap` | `swap` / `swap.cmd` | `~/.local/bin` に手でコピーし、中の絶対パスを書き換える |
-| account-guard の `guard` | `guard.cmd` | 自分の場所(`%~dp0`)から本体を呼ぶので、ツールのフォルダごと PATH に足すか同じ場所に並べる |
-| claude-worklog | `bin/worklog` / `bin/worklog.cmd` | 同上(README の手順) |
+| account-guard の `swap` | `swap.cmd` | リポジトリのものは自分の場所(`%~dp0`)から本体を呼ぶので、フォルダごと PATH に足す。作者の手元では `~/.local/bin` に複製し、中を絶対パスに書き換えて使っている(Git Bash 用の `swap` も手元だけにある) |
+| account-guard の `guard` | `guard.cmd` | `%~dp0` から本体を呼ぶので、フォルダごと PATH に足す |
+| claude-worklog | `bin/worklog` / `bin/worklog.cmd` | リポジトリのラッパー自体が作者の環境の絶対パスを直書きしている。`~/.local/bin` にコピーしてから書き換える(README の手順) |
 | shutdown-after | `shutdown-after` / `shutdown-after.cmd` | ツールのフォルダごと PATH に足す |
 
 このままだと、ツールが増えるたびに PATH が伸びるか、手でコピーした複製が増える。複製は中に
@@ -80,6 +80,13 @@ cct help                   使い方
   `cct guard unlock` なら両方の語が残るので今のまま止まるが、サブコマンドを別の名前(例: `cct ag unlock`)に
   すると遮断をすり抜ける。名前を変えるなら判定も同じ PR で直す。解除はこれまでどおりユーザーが
   `! cct guard unlock` で打つ(`!` のコマンドはフックを通らない)
+- **別名による迂回を判定に合流させる**: `installed.json` や `cct.json` を書き換えれば、`account-guard.js` を
+  `guard` 以外の名前(例: `ag`)で登録でき、`cct ag unlock` は今の判定をすり抜ける。PR A で、`account-guard.js` の
+  解除判定に「`cct` と `unlock` が語として両方ある」場合も加える。`cct worklog list --grep unlock` のような
+  無関係のコマンドも止まるが、account-guard はもともと過剰検出を許容する方針で、必要ならユーザーが `!` で打てる。
+  cct 側で名前を縛る新しい判定は作らない(判定を 2 か所に分けると、片方だけ直す退行が起きる)
+- 残る限界: Claude が自分でラッパーのファイルを書き、`guard` も `cct` も含まない名前で呼べば、今でもすり抜けられる。
+  これは cct 以前からある、コマンド文字列で判定する方式の限界で、cct はこの種類を増やさない(上の合流で塞ぐ)が解消もしない
 - 対象外: usage-tracker(`analyze.js`・`guard.js`・`transcript/*.js` は `node` で直接叩く運用で、ラッパーが無い)、
   claude-window-keeper(PowerShell のスクリプトで、`cct` は node のエントリしか起動しない)、
   claude-statusline(Claude Code が起動するもので、人が叩くコマンドが無い)。必要になったら `cct.json` を足す
@@ -111,7 +118,8 @@ node <リポジトリ>/cct/cct.js install
 
 1. **入口の 2 ファイル**を `~/.local/bin` に置く
    - `cct`(Git Bash 用、拡張子なし): `exec node "<リポジトリ>/cct/cct.js" "$@"`
-   - `cct.cmd`(cmd / PowerShell 用): `@node "<リポジトリ>\cct\cct.js" %*`。コメントは ASCII だけにする
+   - `cct.cmd`(cmd / PowerShell 用): 先頭に `@echo off`、本体は `node "<リポジトリ>\cct\cct.js" %*`
+     (既存の `swap.cmd`・`guard.cmd` と同じ形。`@echo off` が無いと、下の印のコメント行が実行のたびに出力へ混ざる)。コメントは ASCII だけにする
      (cmd は `.cmd` を CP932 で読むので、日本語が入ると構文エラーになる)。引数は cmd の `%*` を通るので、
      `%`・`^`・`&`・`!` を含む引数は cmd の解釈で変わりうる。これは `.cmd` の入口の制約として README に書き、
      そうした引数は Git Bash 側から渡す(Claude Code の `!` と Bash ツールはこちらを通る)
@@ -147,7 +155,8 @@ node <リポジトリ>/cct/cct.js install
 `cct install` は何度叩いても同じ結果になるようにする。既に入口があれば中身を比べ、同じなら触らない。
 違えば(リポジトリを動かした場合など)上書きし、何を変えたかを表示する。ただし上書きするのは、既存の
 ファイルに cct の印がある場合だけ。印が無ければ、同名の別のファイルとみなして上書きせずに止まる。
-`shims` に記録するのも cct が置いたファイルだけにし、`uninstall` が他人のファイルを消さないようにする。`~/.local/bin` が PATH に
+`shims` に記録するのも cct が置いたファイルだけにする。`uninstall` も `shims` を信じ切らず、消す直前に
+各ファイルの印を確かめ、印の無いものは消さずに報告する(登録簿は壊れたり手で書き換えられたりしうるため)。`~/.local/bin` が PATH に
 無ければ、置いたうえで PATH に足す方法を案内する(PATH はインストーラからは書き換えない。
 シェルの設定ファイルや環境変数の編集はユーザーの環境ごとに違い、壊したときの影響が大きいため)。
 
@@ -192,7 +201,10 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
   - `uninstall` は自分が置いた入口と登録簿だけを消す。印の無い同名のファイルがあれば `install` は上書きせずに止まる
   - 生成した `cct.cmd` と `cct` を実際に通して、日本語・空白・引用符を含む引数が届くことを確かめる
     (`cct.js` を直接叩くテストだけだと、入口の層の化けを見逃す)。`%`・`^`・`&`・`!` は `.cmd` 経由では保証しない
+  - `uninstall` は登録簿の `shims` に印の無いファイルが載っていても消さない
 - 各ツールの `cct.json`(上の「対象のツール」の 4 つ)
+- `account-guard.js` の解除判定に `cct` + `unlock` を加える(上の「別名による迂回を判定に合流させる」)。
+  `cct ag unlock` を止めるテストと、判定を外すとそのテストが落ちることを確かめる
 - README の冒頭の約束の書き換え、`cct` の行をツール一覧に足す
 - 既存のラッパー・スキル・各ツールの README には触らない
 
@@ -214,6 +226,11 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
   - account-guard の README(`guard unlock` 9 か所と `swap.cmd` の節)
   - `docs/account-separation.md`(`guard unlock` と swap の手順)
   - 漏れを防ぐため、PR B の最後に `guard unlock`・`swap`・`swap.cmd`・`worklog` をリポジトリ全体で grep し、残りを 1 件ずつ判定する
+  - **止められた直後の案内には、直接起動も併記する**。拒否メッセージは `cct swap <name>` を主に示し、次の行に
+    `node "<swap.js の実パス>" <name>` を添える(実パスは `account-guard.js` が自分の場所から組み立てる)。
+    cct を入れずに account-guard だけを取り出した人が、止められて次の手を失わないようにするため。
+    入口を 2 通りに戻すのではなく、README の「退避路は `node` での直接起動」と同じものを、行き詰まる場面に限って出す。
+    `worklog.js` の「`worklog list --all` で確認する」のような参考の案内は `cct worklog` だけでよい
 - 各ツールの README の導入手順を `cct install` に書き換え、退避路として `node` での直接起動を 1 行添える。
   account-guard の README は `swap.cmd` の説明がまとまった量あるので、そこを `cct swap` に置き換える
 - `docs/shutdown-after.md` 末尾の「関連: 自作コマンドの入口 `cct`」を、この文書へのリンクに差し替える
@@ -233,11 +250,13 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 2. `cct list` で 3 ツールが実パスつきで出ること、`cct worklog list` と `worklog list` が同じ結果になることを確かめる
 3. PR B をマージする。スキルが `cct worklog` を呼ぶようになる。**同時に PATH から shutdown-after のフォルダを外し**、
    以後は `! cct shutdown-after status` を使う。PATH はリポジトリのフォルダを直接指していて、PR B でそこの
-   ラッパーが消えるため、マージした時点で `! shutdown-after` は使えなくなる。
+   ラッパーが消えるため、マージした時点で `! shutdown-after` は使えなくなる。account-guard のフォルダを PATH に
+   入れている場合も同じで(`swap.cmd`・`guard.cmd` が消える)、PATH から外して `cct swap` / `! cct guard unlock` に切り替える。
    あわせて `/permissions` で、スキルが使うサブコマンドだけを足す(下の「権限ルールが当たらなくなる」)。
    古い `Bash(node <リポジトリ>/claude-worklog/worklog.js *)` は、スキルが叩かなくなるので外してよい
 4. `/wrap` を 1 回通し、承認を求められずに記録が入ることを確かめる
-5. 移行期間(数日)の後、`~/.local/bin` の `swap`・`swap.cmd`・`worklog`・`worklog.cmd` を消す。
+5. 移行期間(数日)の後、`~/.local/bin` の `swap`・`swap.cmd`・`worklog`・`worklog.cmd` を消す
+   (`guard.cmd` など他のラッパーを手元に複製していれば、それも消す)。
    これらは手でコピーした複製でスクリプトを直接指しているので、PR B の後も移行期間中は動き続ける。
    手元のメモリや CLAUDE.md に `swap team`・`worklog list` のような旧い呼び方が残っていれば、同じときに直す
 
@@ -260,7 +279,9 @@ README の冒頭は「各ツールは独立して動作し、ツール間で共�
 - **権限ルールが当たらなくなる**: いまの allow は `Bash(node <リポジトリ>/claude-worklog/worklog.js *)` と
   `PowerShell(worklog list *)` で、`cct worklog ...` には当たらない。移行するとスキルが叩くたびに承認を求められる。
   PR B のマージ時に、スキルが使うものだけを Bash と PowerShell の両方に足す:
-  `cct worklog add *`・`cct worklog handoff*`・`cct worklog list*`。`cct worklog *` とまとめると、記録を動かす
+  `cct worklog add *`・`cct worklog handoff`・`cct worklog handoff *`・`cct worklog list`・`cct worklog list *`
+  (引数なしと引数ありを別の行にする。`handoff*` のように空白を省くと `handoff-clear` のような別のサブコマンドにも当たる)。
+  `cct worklog *` とまとめると、記録を動かす
   `move --all --force` のような書き換え系まで承認なしで通る(いまの PowerShell の allow は `worklog list *` だけで、
   広げる理由が無い)。**`Bash(cct *)` で一括に許すのはもっと悪い**。`cct swap` まで素通りになり、マシン全体の
   認証を入れ替えるコマンドが自動で走りうる。`cct swap` と `cct guard` は allow に入れない。入口を 1 つにすると
