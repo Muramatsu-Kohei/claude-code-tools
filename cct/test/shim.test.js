@@ -75,6 +75,42 @@ if (process.platform === 'win32') {
   console.log('  (cct.cmd のテストは Windows のみ)');
 }
 
+// 実行中の cct.cmd 自身を uninstall / install が消す・書き換える場合。cmd はバッチを実行中に
+// バイトオフセットで読み直すので、node の行で終わらせないと「バッチ ファイルが見つかりません」や
+// 書き換え後の残骸の実行が起きる
+if (process.platform === 'win32') {
+  const clean = (x) => x.status === 0 && !/batch|バッチ|not recognized|認識されていません/i.test(x.stderr) && x.stderr.trim() === '';
+  const sbU = makeSandbox('shim self uninstall').standard();
+  const envU = { ...sbU.env, PATH: env.PATH, Path: env.PATH };
+  sbU.run(['install']);
+  r = runCmd(sbU.shim('cct.cmd'), ['uninstall'], envU);
+  check('cct.cmd 経由で uninstall しても(自身が消えても)終了コード 0 で batch のエラーが出ない', clean(r) && !fs.existsSync(sbU.shim('cct.cmd')), `${r.status}\n${r.all}`);
+
+  const sbI = makeSandbox('shim self install').standard();
+  const envI = { ...sbI.env, PATH: env.PATH, Path: env.PATH };
+  sbI.run(['install']);
+  // テンプレート差し替えを模す: 印つきで、今より短い(存在確認の無い)旧版の cct.cmd にしておく。
+  // 実行中に新しい版へ置き換わると、cmd は旧版の終端のオフセットで新版の途中を読み直す
+  const cur = fs.readFileSync(sbI.shim('cct.cmd'), 'utf8');
+  const nodeLine = cur.split('\r\n').find((l) => /node "/.test(l) && !/echo/.test(l));
+  fs.writeFileSync(sbI.shim('cct.cmd'), `@echo off\r\nrem cct-generated-shim: old template\r\n${nodeLine}\r\n`);
+  r = runCmd(sbI.shim('cct.cmd'), ['install'], envI);
+  check('cct.cmd 経由で install して自身が書き換わっても、終了コード 0 で batch のエラーが出ない', clean(r) && fs.readFileSync(sbI.shim('cct.cmd'), 'utf8') === cur, `${r.status}\n${r.all}`);
+}
+
+// sh 側(exec node)も、実行中の cct 自身を消す・書き換える場合に問題が出ないことを確かめる
+if (sh) {
+  const sbS = makeSandbox('shim sh self').standard();
+  const envS = { ...sbS.env, PATH: env.PATH, Path: env.PATH };
+  sbS.run(['install']);
+  const cur = fs.readFileSync(sbS.shim('cct'), 'utf8');
+  fs.writeFileSync(sbS.shim('cct'), `#!/bin/sh\n# cct-generated-shim: old template\nexec node "${sbS.repo.split(path.sep).join('/')}/cct/cct.js" "$@"\n`);
+  r = runSh(sh, sbS.shim('cct'), ['install'], envS);
+  check('cct(sh 経由)で install して自身が書き換わっても、終了コード 0 でエラーが出ない', r.status === 0 && r.stderr.trim() === '' && fs.readFileSync(sbS.shim('cct'), 'utf8') === cur, `${r.status}\n${r.all}`);
+  r = runSh(sh, sbS.shim('cct'), ['uninstall'], envS);
+  check('cct(sh 経由)で uninstall して自身が消えても、終了コード 0 でエラーが出ない', r.status === 0 && r.stderr.trim() === '' && !fs.existsSync(sbS.shim('cct')), `${r.status}\n${r.all}`);
+}
+
 // cct.js を消した状態(リポジトリを動かした・消した)。node の生のエラーでなく打ち直しの案内が出る
 fs.rmSync(sb.cctJs());
 const notRaw = (all) => !/Cannot find module|MODULE_NOT_FOUND|node:internal/.test(all);

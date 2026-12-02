@@ -160,4 +160,26 @@ const slash = (p) => p.replace(/\\/g, '/');
   check('cwd と stdin は子にそのまま渡る', got && path.resolve(got.cwd).toLowerCase() === path.resolve(here).toLowerCase() && got.stdin === 'hello-stdin', r.all);
 }
 
+// 9. フォルダ/cct.json が無いツールは警告して飛ばし、cct.json が壊れているツールは全体を止める
+{
+  const sb = makeSandbox('dispatch-missing').standard();
+  sb.run(['install']);
+  fs.rmSync(path.join(sb.repo, 'shutdown-after'), { recursive: true, force: true });
+  let r = sb.run(['worklog', 'list']);
+  check('登録済みツールのフォルダが無くても、警告を出して他のツールの振り分けは続ける',
+    r.status === 0 && ran(r)?.tag === 'claude-worklog' && /shutdown-after/.test(r.stderr) && /見つからない/.test(r.stderr), r.all);
+  r = sb.run(['shutdown-after', 'status']);
+  check('消えたツールのコマンドは、未登録と同じく案内つきの非 0', r.status !== 0 && ran(r) === undefined && /見つからない/.test(r.stderr), r.all);
+
+  const sb2 = makeSandbox('dispatch-nojson').standard();
+  sb2.run(['install']);
+  fs.rmSync(path.join(sb2.repo, 'shutdown-after', 'cct.json'));
+  r = sb2.run(['worklog', 'list']);
+  check('cct.json だけが無い場合も警告して飛ばす', r.status === 0 && ran(r)?.tag === 'claude-worklog' && /shutdown-after/.test(r.stderr), r.all);
+
+  fs.writeFileSync(path.join(sb2.repo, 'shutdown-after', 'cct.json'), '{ 壊れている');
+  r = sb2.run(['worklog', 'list']);
+  check('cct.json があるのに壊れているときは、重複を否定できないので全体を止める', r.status !== 0 && ran(r) === undefined && /問題がある/.test(r.stderr), r.all);
+}
+
 report();

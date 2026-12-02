@@ -64,7 +64,7 @@ function readManifest(folder) {
   try {
     m = JSON.parse(fs.readFileSync(path.join(dir, 'cct.json'), 'utf8'));
   } catch (e) {
-    return { error: e.code === 'ENOENT' ? 'cct.json が無い' : `cct.json を読めない(${e.message})` };
+    return e.code === 'ENOENT' ? { error: 'cct.json が見つからない', missing: true } : { error: `cct.json を読めない(${e.message})` };
   }
   if (!isObj(m) || !isObj(m.commands)) return { error: 'commands がオブジェクトでない' };
   const commands = {};
@@ -144,9 +144,13 @@ function dispatch(name, args) {
   // 登録簿に名前のあるフォルダの cct.json だけを読む。登録簿に無いフォルダ(古いコピーなど)は読まない
   const tools = {};
   const problems = [];
+  const missing = [];
   for (const folder of Object.keys(r.reg.tools)) {
     const m = readManifest(folder);
-    if (m.error) problems.push(`${folder}: ${m.error}`); else tools[folder] = m;
+    // フォルダか cct.json が無いツールは何も名乗れないので、重複の可能性が無く、警告して飛ばす。
+    // cct.json があるのに壊れている・不正なときは、何を名乗っているか分からず重複を否定できないので全体を止める
+    if (m.missing) { err(`cct: 警告: ${folder} の cct.json が見つからない。cct install を打ち直す(このツールは飛ばして続ける)`); missing.push(folder); }
+    else if (m.error) problems.push(`${folder}: ${m.error}`); else tools[folder] = m;
   }
   if (problems.length) return die(`登録済みツールの cct.json に問題がある。\n  ${problems.join('\n  ')}`);
   const dup = conflicts(tools);
@@ -156,6 +160,8 @@ function dispatch(name, args) {
   if (!owner) {
     const claimers = findClaimers(name, scanFolders().filter((f) => !hasOwn(r.reg.tools, f)));
     if (claimers.length) return die(`"${name}" は未登録のツール ${claimers.join(', ')} が名乗っている。`, claimers.map((f) => `  登録する: cct install ${f}`));
+    const lost = missing.filter((f) => hasOwn(r.reg.tools[f].commands, name));
+    if (lost.length) return die(`"${name}" を名乗る ${lost.join(', ')} の cct.json が見つからない。`);
     const known = Object.values(tools).flatMap((t) => Object.keys(t.commands)).sort();
     return die(`"${name}" というコマンドは無い。`, [`  登録済みのコマンド: ${known.join(', ') || '(なし)'}`, '  一覧: cct list / 使い方: cct help']);
   }
@@ -176,10 +182,12 @@ function run(entry, args) {
   // Ctrl+C は子にも届く。親が先に死ぬと子の終了を待てず、終了コードも失われるので無視して待つ
   process.on('SIGINT', () => {});
   const child = spawn(process.execPath, [entry, ...args], { stdio: 'inherit' });
-  child.on('error', (e) => { process.exitCode = die(`起動に失敗した: ${e.message}`); });
+  let failed = false;
+  child.on('error', (e) => { failed = true; process.exitCode = die(`起動に失敗した: ${e.message}`); });
   child.on('close', (code, signal) => {
+    if (failed) return; // 起動失敗では error の後にも close が来うる。案内つきの終了コードを上書きしない
     if (signal) err(`cct: 子プロセスが signal ${signal} で終了した`);
-    process.exitCode = code ?? 1;
+    process.exitCode = Number.isInteger(code) && code >= 0 && code <= 255 ? code : 1;
   });
 }
 
@@ -204,7 +212,13 @@ function shimContents(repo) {
     `exec node "${shLiteral(js)}" "$@"`,
     '',
   ].join('\n');
-  // 括弧のブロックは使わない(パスに ) があると壊れる)。@echo off が無いと印の行が実行のたびに出力に混ざる
+  // 括弧のブロックは使わない(パスに ) があると壊れる)。@echo off が無いと印の行が実行のたびに出力に混ざる。
+  // node の行を `(goto) 2>nul & node ...` にするのは、cct install / uninstall が実行中のこの cct.cmd 自身を
+  // 書き換え・削除したとき、node から戻った cmd がバイトオフセットで続きを読み直し「バッチ ファイルが見つかりません」や
+  // 残骸の実行になるのを防ぐため。(goto) 2>nul は先にバッチの文脈を捨て、行の残りだけが実行されるので、
+  // 戻った後に読み直すものが無く、終了コードも node のものがそのまま残る。
+  // 素の `& exit /b` は読み直しを防げず、終了コードも 0 にする(実測)ので使わない。
+  // sh 側は exec node で自身が置き換わり、戻って続きを読むことが無いので同じ対策は要らない
   const cmd = [
     '@echo off',
     `rem ${MARK}: written by "cct install". Do not edit; re-run "cct install" instead.`,
@@ -213,7 +227,7 @@ function shimContents(repo) {
     'echo   Run: "node <repository>\\cct\\cct.js install" from the new location. 1>&2',
     'exit /b 1',
     ':run',
-    `node "${jsWin}" %*`,
+    `(goto) 2>nul & node "${jsWin}" %*`,
     '',
   ].join('\r\n');
   return { cct: sh, 'cct.cmd': cmd };
@@ -307,7 +321,7 @@ function install(args) {
     reg.tools[f] = { path: fwd(path.join(REPO, f)), commands: t.commands };
     const before = prev && prev.tools[f];
     if (!before) out(`登録: ${f}(${Object.keys(t.commands).join(', ')})`);
-    else if (!samePath(before.path, reg.tools[f].path) || before.path !== reg.tools[f].path) out(`パスを更新: ${f} ${before.path} -> ${reg.tools[f].path}`);
+    else if (!samePath(before.path, reg.tools[f].path)) out(`パスを更新: ${f} ${before.path} -> ${reg.tools[f].path}`);
   }
   writeRegistry(reg);
   out(`登録簿: ${fwd(REGISTRY)}(${Object.keys(tools).length} ツール)`);
@@ -331,7 +345,9 @@ function uninstall(args) {
     return 0;
   }
   // 引数なし: 入口と登録簿を全部外す。登録簿が無い・壊れていても、既定の場所の入口は片付ける
-  const listed = r.state === 'ok' ? r.reg.shims || [] : SHIM_NAMES.map((n) => path.join(BIN_DIR, n));
+  // 登録簿が使えない、または shims キーが無いときは既定の場所にフォールバックする
+  const listed = r.state === 'ok' && r.reg.shims ? r.reg.shims : SHIM_NAMES.map((n) => path.join(BIN_DIR, n));
+  let left = 0;
   if (r.state === 'broken') out(`注意: 登録簿が壊れている(${r.why})。既定の場所の入口だけを片付ける。`);
   for (const f of listed) {
     // 登録簿は壊れたり手で書き換えられたりしうるので、載っていても名前と印を確かめてから消す
@@ -339,9 +355,11 @@ function uninstall(args) {
     let text;
     try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') out(`消さない(読めない): ${f}`); continue; }
     if (!hasMark(text)) { out(`消さない(cct の印が無い): ${f}`); continue; }
-    fs.unlinkSync(f);
+    try { fs.unlinkSync(f); } catch (e) { out(`消せなかった(${e.code || e.message}): ${f}`); left++; continue; }
     out(`削除: ${fwd(f)}`);
   }
+  // 消せない入口が残ったら登録簿も残す(uninstall のやり直しで残りを拾えるように)
+  if (left) return die(`入口を ${left} 個消せなかった。登録簿は残した。原因を直してから cct uninstall を打ち直す。`, []);
   if (r.state !== 'missing') { fs.rmSync(REGISTRY, { force: true }); out(`削除: ${fwd(REGISTRY)}`); }
   try { fs.rmdirSync(path.dirname(REGISTRY)); } catch { /* 空でなければ残す */ }
   return 0;

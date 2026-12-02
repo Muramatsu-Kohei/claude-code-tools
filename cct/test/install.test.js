@@ -1,6 +1,7 @@
 'use strict';
 // install / uninstall / list / help の検査。偽ホームの ~/.local/bin と ~/.cct だけを触る。
 const fs = require('fs');
+const { spawn } = require('child_process');
 const path = require('path');
 const { makeHarness } = require('./harness');
 const { makeSandbox, parseEcho } = require('./sandbox');
@@ -191,6 +192,55 @@ const exists = (p) => fs.existsSync(p);
   }
   r = sb.run([]);
   check('引数なしは使い方を出して非 0', r.status !== 0 && /cct list/.test(r.stderr), r.all);
+}
+
+// 11. 細部: shims キーが無い登録簿・大文字小文字だけの違い・消せない入口
+{
+  const sb = makeSandbox('uninstall-noshims').standard();
+  sb.run(['install']);
+  const reg = sb.registry();
+  delete reg.shims;
+  sb.writeRegistry(reg);
+  const r = sb.run(['uninstall']);
+  check('登録簿が有効でも shims キーが無ければ、既定の場所の入口を片付ける',
+    r.status === 0 && !exists(sb.shim('cct')) && !exists(sb.shim('cct.cmd')) && !exists(sb.registryFile), r.all);
+
+  if (process.platform === 'win32') {
+    const sb2 = makeSandbox('install-case').standard();
+    sb2.run(['install']);
+    const reg2 = sb2.registry();
+    for (const t of Object.values(reg2.tools)) t.path = t.path.toUpperCase();
+    sb2.writeRegistry(reg2);
+    const r2 = sb2.run(['install']);
+    check('大文字小文字だけの違いは「パスを更新」と報告せず、登録簿は書き直す',
+      r2.status === 0 && !/パスを更新/.test(r2.stdout) && sb2.registry().tools['claude-worklog'].path === slash(path.join(sb2.repo, 'claude-worklog')), r2.all);
+  }
+
+  // 消せない入口が残ったら、登録簿も残して非 0 で終わる。Windows では、削除を共有しないで開いたままの
+  // ファイルは unlink が失敗するので、PowerShell にそのまま開かせておく(標準入力が閉じたら終わる)
+  if (process.platform === 'win32') {
+    const sb3 = makeSandbox('uninstall-locked').standard();
+    sb3.run(['install']);
+    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `$f=[IO.File]::Open('${sb3.shim('cct.cmd').replace(/'/g, "''")}','Open','Read','Read'); Write-Output ready; [Console]::In.ReadToEnd() | Out-Null; $f.Close()`],
+    { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    // 開き終わるまで待つ(最大 20 秒)。spawnSync の子を走らせている間イベントループが回らないので、ここは同期で待つ
+    const until = Date.now() + 20000;
+    let ready = false;
+    holder.stdout.on('data', (d) => { if (String(d).includes('ready')) ready = true; });
+    (async () => { while (!ready && Date.now() < until) await new Promise((res) => setTimeout(res, 50)); })().then(() => {
+      const r3 = sb3.run(['uninstall']);
+      check('消せない入口があれば報告して続け、登録簿は残して非 0',
+        ready && r3.status !== 0 && /消せなかった/.test(r3.stdout) && !exists(sb3.shim('cct')) && exists(sb3.shim('cct.cmd')) && exists(sb3.registryFile), r3.all);
+      holder.stdin.end();
+      holder.on('close', () => {
+        const r4 = sb3.run(['uninstall']);
+        check('原因を直してやり直すと、残った入口と登録簿が片付く', r4.status === 0 && !exists(sb3.shim('cct.cmd')) && !exists(sb3.registryFile), r4.all);
+        report();
+      });
+    });
+    return;
+  }
 }
 
 report();
