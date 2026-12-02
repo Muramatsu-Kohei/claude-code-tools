@@ -1,10 +1,11 @@
 # claude-code-tools
 
-Claude Code の運用を補助する自作ツール群。各ツールは独立して動作し、ツール間で共有するコードはありません。
+Claude Code の運用を補助する自作ツール群。コマンドは `cct <ツール>` で呼びます。`cct` は各ツールのマニフェスト(`cct.json`)に従って起動するだけで、ツールは `cct` のコードを読み込みません。`cct` を入れずに使いたいツールだけを取り出す場合は、`node <ツール>/<スクリプト>` で直接起動できます。
 
 | ツール | 概要 |
 | --- | --- |
 | [account-guard](account-guard/) | 複数の Claude アカウントを使い分けるとき、特定のディレクトリツリーを許可したアカウント以外から触れないようにする。PreToolUse フックでツール呼び出しを拒否。`/login` を踏まずに credentials の入れ替えでアカウントを切り替える `swap` も同梱(Node.js 標準機能のみ、依存なし) |
+| [cct](cct/) | 自作コマンドの入口。`cct <ツール> [引数...]` で、各ツールの `cct.json` が名乗るスクリプトへ振り分ける。`cct install` で入口(`cct` / `cct.cmd`)を `~/.local/bin` に置く(Node.js 標準機能のみ、依存なし) |
 | [claude-statusline](claude-statusline/) | コンテキスト使用率・セッションコスト・プラン利用枠を 1 行に収めて常時表示するステータスライン(Node.js 標準機能のみ、依存なし) |
 | [claude-window-keeper](claude-window-keeper/) | 5 時間ごとの利用上限ウィンドウの開始時刻を固定し、リセット時刻を予測できるようにする(PowerShell + タスクスケジューラ) |
 | [claude-worklog](claude-worklog/) | セッションごとの作業記録を自動で溜め、次のセッションに引き継ぐ。`/wrap` `/finish` と SessionStart/SessionEnd フック(Node.js 標準機能のみ、依存なし) |
@@ -21,7 +22,7 @@ Claude Code の運用を補助する自作ツール群。各ツールは独立�
 | --- | --- |
 | [account-separation.md](docs/account-separation.md) | 組織アカウントと個人アカウントを併用する場合の事実整理・情報が混ざる経路・ディレクトリ単位でアカウントを強制するガードの設計 |
 | [shutdown-after.md](docs/shutdown-after.md) | 作業が終わったら PC を自動でシャットダウンする仕組みの設計記録(暴発の経路と対策、確認済みの仕様、実装計画)。実装は [shutdown-after/](shutdown-after/)(試験モードまで) |
-| [cct.md](docs/cct.md) | 自作コマンドを `cct <ツール>` にまとめる入口とインストーラの設計記録(形・登録簿・移行手順・権限の注意)。実装前 |
+| [cct.md](docs/cct.md) | 自作コマンドを `cct <ツール>` にまとめる入口とインストーラの設計記録(形・登録簿・移行手順・権限の注意)。本体(PR A)は実装済み、移行(PR B)は未着手 |
 
 ## ライセンス
 

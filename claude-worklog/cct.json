@@ -1,0 +1,4 @@
+{
+  "commands": { "worklog": "worklog.js" },
+  "hooks": "hooks-snippet.json"
+}

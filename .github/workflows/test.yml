@@ -1,4 +1,4 @@
-# 6 つのツールのうち、テストがある 4 つを回す。
+# 7 つのツールのうち、テストがある 5 つを回す。
 # npm 依存がゼロ(全テストが Node 標準モジュールだけで書かれている)なので install ステップは
 # 要らない。テストはいずれも USERPROFILE/HOME を偽ホームに差し替えて動くため、ランナー上の
 # 実データを読むことはない。claude-statusline と claude-window-keeper はテストが無いので対象外
@@ -46,7 +46,7 @@ jobs:
       matrix:
         # ディレクトリ名がそのまま working-directory になる。テストを持つツールを増やしたら
         # ここに足す。
-        tool: [account-guard, claude-worklog, shutdown-after, usage-tracker]
+        tool: [account-guard, cct, claude-worklog, shutdown-after, usage-tracker]
 
     steps:
       # v4 系は action 自体が Node 20 ランタイムで動く実装で、ランナー側から非推奨の

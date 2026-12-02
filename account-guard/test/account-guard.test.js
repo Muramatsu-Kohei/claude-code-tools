@@ -1442,6 +1442,10 @@ const TOOL_B = 'C:/org-tree/tool-b';
   check('Claude から打てる手(lock / status)も併せて示す',
     /guard lock/.test(reasonOf(res)) && /guard status/.test(reasonOf(res)), reasonOf(res));
 
+  // cct の入口経由(docs/cct.md)。サブコマンド名 guard を残しているので、今の 2 語の判定で止まる
+  res = shell('cct guard unlock "理由"');
+  check('cct 経由の解除(cct guard unlock)も今の判定で拒否する', decision(res) === 'deny', JSON.stringify(res));
+
   res = shell('node C:/claude/ClaudeCode/account-guard/account-guard.js unlock --path C:/x "r"');
   check('ラッパーを介さず本体を直接叩く解除も拒否する', decision(res) === 'deny', JSON.stringify(res));
 
