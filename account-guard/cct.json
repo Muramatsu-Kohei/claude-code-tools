@@ -1,0 +1,4 @@
+{
+  "commands": { "swap": "swap.js", "guard": "account-guard.js" },
+  "hooks": "hooks-snippet.json"
+}

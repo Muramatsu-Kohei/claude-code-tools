@@ -1,0 +1,4 @@
+{
+  "commands": { "shutdown-after": "cli.js" },
+  "hooks": "hooks-snippet.json"
+}
