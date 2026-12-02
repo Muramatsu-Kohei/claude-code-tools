@@ -351,9 +351,10 @@ function uninstall(args) {
   // 読めない・消せないものが 1 つでもあれば登録簿を残し、やり直しで拾えるようにして非 0 で終わる。
   // 候補は、既定の入口 ∪ 登録簿の shims。登録簿が無い・壊れている・shims が無い・空、の場合分けはこの和集合で吸収する
   const cands = new Map();
-  const key = (f) => (process.platform === 'win32' ? fwd(f).toLowerCase() : fwd(f));
+  // 大文字小文字を区別しない環境(Windows・macOS)では小文字化して、同じ入口を二重に数えない
+  const key = (f) => (['win32', 'darwin'].includes(process.platform) ? path.resolve(f).toLowerCase() : path.resolve(f));
   for (const n of SHIM_NAMES) { const f = path.join(BIN_DIR, n); cands.set(key(f), f); }
-  if (r.state === 'broken') out(`注意: 登録簿が壊れている(${r.why})。既定の場所の入口だけを片付ける。`);
+  if (r.state === 'broken') out(`注意: 登録簿が壊れている(${r.why})。既定の場所の入口を片付け、入口が全部片付いたときだけ壊れた登録簿も消す。`);
   for (const f of (r.state === 'ok' && r.reg.shims) || []) {
     // 登録簿は壊れたり手で書き換えられたりしうるので、載っていても名前と印を確かめてから消す
     if (!path.isAbsolute(f) || !SHIM_NAMES.includes(path.basename(f))) { out(`消さない(入口の名前でない): ${f}`); continue; }
@@ -362,13 +363,20 @@ function uninstall(args) {
   let left = 0;
   for (const f of cands.values()) {
     let text;
-    try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') { out(`消さない(読めない: ${e.code || e.message}): ${f}`); left++; } continue; }
+    try { text = fs.readFileSync(f, 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      // 読み取り失敗の分類。EACCES/EPERM/EBUSY は「cct の物かもしれないが今は読めない」ので確定しない(登録簿を残す)。
+      // EISDIR/ENOTDIR/ELOOP はファイルとして読めない形(ディレクトリなど)で、cct が生成した入口ではあり得ないので
+      // 「cct の物でない」として飛ばす。未知のコードは登録簿を消さない安全側に倒して確定しない扱いにする
+      if (['EISDIR', 'ENOTDIR', 'ELOOP'].includes(e.code)) { out(`消さない(ファイルでない: ${e.code}): ${f}`); continue; }
+      out(`消さない(読めない: ${e.code || e.message}): ${f}`); left++; continue;
+    }
     if (!hasMark(text)) { out(`消さない(cct の印が無い): ${f}`); continue; }
     try { fs.unlinkSync(f); } catch (e) { out(`消せなかった(${e.code || e.message}): ${f}`); left++; continue; }
     out(`削除: ${fwd(f)}`);
   }
   if (left) {
-    const kept = r.state === 'ok' ? '登録簿は残した。' : r.state === 'broken' ? '壊れた登録簿もそのまま残した。' : '';
+    const kept = r.state === 'ok' ? '登録簿は残した。' : r.state === 'broken' ? '壊れた登録簿もそのまま残した(入口の問題を解消して uninstall をやり直せば消える)。' : '';
     return die(`入口を ${left} 個消せなかった(読めない・消せない)。${kept}原因を直してから cct uninstall を打ち直す。`, []);
   }
   if (r.state !== 'missing') { fs.rmSync(REGISTRY, { force: true }); out(`削除: ${fwd(REGISTRY)}`); }

@@ -227,39 +227,67 @@ const exists = (p) => fs.existsSync(p);
   })());
 }
 
+// 入口の場所がディレクトリ(ファイルとして読めない形)なら cct の物でないので、飛ばして登録簿は消す
+{
+  const sbD = makeSandbox('uninstall-dir').standard();
+  sbD.run(['install']);
+  fs.rmSync(sbD.shim('cct.cmd'));
+  fs.mkdirSync(sbD.shim('cct.cmd'));
+  const rD = sbD.run(['uninstall']);
+  check('入口の場所がディレクトリでも uninstall は 0 で終わり、登録簿は消え、ディレクトリは残る',
+    rD.status === 0 && !exists(sbD.registryFile) && !exists(sbD.shim('cct')) && fs.statSync(sbD.shim('cct.cmd')).isDirectory(), rD.all);
+}
+
 // 12. 入口を別プロセスに開かせたままにして、消せない・読めない場合を作る(Windows のみ)。
 // 共有を許さないで開いたファイルは unlink が失敗し(share=Read なら読めるが消せない、None なら読めもしない)、
 // 登録簿は残って非 0 になるはず。spawn した PowerShell の待ちは非同期なので、ここから先は Promise でつなぎ、
 // どの経路(spawn 失敗・早期終了・タイムアウト)でも report() をちょうど 1 回呼ぶ
-function holdOpen(file, share) {
+function holdOpen(file, share, { neverReady = false, timeoutMs = 20000 } = {}) {
   return new Promise((resolve) => {
-    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `$f=[IO.File]::Open('${file.replace(/'/g, "''")}','Open','Read','${share}'); Write-Output ready; [Console]::In.ReadToEnd() | Out-Null; $f.Close()`],
-    { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const body = neverReady ? 'Start-Sleep -Seconds 600' : `$f=[IO.File]::Open('${file.replace(/'/g, "''")}','Open','Read','${share}'); Write-Output ready; [Console]::In.ReadToEnd() | Out-Null; $f.Close()`;
+    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', body], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    let closed = false;
+    // 子を確実に終わらせる(stdin を閉じて正常終了を促し、残っていれば kill)。close 済みなら即 resolve する
+    const release = () => new Promise((res) => {
+      if (closed) return res();
+      holder.once('close', res);
+      try { holder.stdin.end(); } catch { /* 既に閉じている */ }
+      try { holder.kill(); } catch { /* 既に終わっている */ }
+    });
     let settled = false;
     const finish = (ok, why) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ok, why, release: () => new Promise((res) => { holder.once('close', res); holder.once('error', res); try { holder.stdin.end(); } catch { res(); } if (holder.exitCode !== null) res(); }) });
+      if (!ok) release(); // 失敗経路でも子を残さない(残るとテストプロセスが終わらない)
+      resolve({ ok, why, release, isClosed: () => closed });
     };
-    const timer = setTimeout(() => finish(false, '20 秒以内に開き終わらなかった'), 20000);
-    holder.on('error', (e) => finish(false, `PowerShell を起動できない: ${e.message}`));
-    holder.on('close', () => finish(false, 'PowerShell が開く前に終了した'));
+    const timer = setTimeout(() => finish(false, `${timeoutMs} ms 以内に開き終わらなかった`), timeoutMs);
+    holder.on('error', (e) => { closed = true; finish(false, `PowerShell を起動できない: ${e.message}`); });
+    holder.on('close', () => { closed = true; finish(false, 'PowerShell が開く前に終了した'); });
     holder.stdout.on('data', (d) => { if (String(d).includes('ready')) finish(true); });
   });
 }
 
 async function lockTests() {
+  // タイムアウト経路: ready を出さない子でも、失敗として返り、子が残らないこと
+  const sbT = makeSandbox('uninstall-holdtimeout').standard();
+  const ht = await holdOpen(sbT.shim('cct.cmd'), 'None', { neverReady: true, timeoutMs: 1000 });
+  await ht.release();
+  check('ready を出さない子はタイムアウトで失敗として返り、子は終了している', !ht.ok && /以内に開き終わらなかった/.test(ht.why) && ht.isClosed(), JSON.stringify(ht.why));
+
   for (const [share, label] of [['Read', '消せない'], ['None', '読めない']]) {
     const sb3 = makeSandbox(`uninstall-locked-${share}`).standard();
     sb3.run(['install']);
     const h = await holdOpen(sb3.shim('cct.cmd'), share);
-    if (!h.ok) { check(`前提: 入口を開いたままにできる(${label})`, false, h.why); continue; }
-    const r3 = sb3.run(['uninstall']);
-    check(`${label}入口があれば報告して続け、登録簿は残して非 0`,
-      r3.status !== 0 && (share === 'Read' ? /消せなかった/ : /読めない/).test(r3.stdout) && !exists(sb3.shim('cct')) && exists(sb3.shim('cct.cmd')) && exists(sb3.registryFile) && !/登録簿は残した.*登録簿が無い/.test(r3.all), r3.all);
-    await h.release();
+    try {
+      if (!h.ok) { check(`前提: 入口を開いたままにできる(${label})`, false, h.why); continue; }
+      const r3 = sb3.run(['uninstall']);
+      check(`${label}入口があれば報告して続け、登録簿は残して非 0`,
+        r3.status !== 0 && (share === 'Read' ? /消せなかった/ : /読めない/).test(r3.stdout) && !exists(sb3.shim('cct')) && exists(sb3.shim('cct.cmd')) && exists(sb3.registryFile) && /登録簿は残した/.test(r3.stderr), r3.all);
+    } finally {
+      await h.release();
+    }
     const r4 = sb3.run(['uninstall']);
     check(`原因を直してやり直すと、残った入口と登録簿が片付く(${label})`, r4.status === 0 && !exists(sb3.shim('cct.cmd')) && !exists(sb3.registryFile), r4.all);
   }
