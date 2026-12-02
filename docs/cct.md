@@ -111,6 +111,10 @@ cct help                   使い方
   Git Bash の `cct` も、Windows では `exec` が node へ本当には置き換わらず、bash が子を起動して待つ形になる
   (mintty 上でのネイティブのコンソールプログラムの Ctrl+C の扱いも環境で変わる)。どちらの入口でも、
   Ctrl+C の後の終了コードは実測してから README に書き、保証しない場合はそう書く
+  - 実装後の実測(2026-12-02、`cct/README.md`): どちらの入口も node を直接起動したときと同じ値になった
+    (PowerShell から `cct.cmd` で -1073741510、mintty の Git Bash から `cct` で 130)。`cct.cmd` の node の行を
+    `(goto) 2>nul & node ...` にした(実行中の `cct.cmd` を install / uninstall が書き換えても cmd が続きを読み直さないため)
+    結果、バッチの文脈が先に消えるので Y/N の質問も出なくなり、上の「`.cmd` の制約」は当たらなくなった
 
 ### 脅威モデル
 

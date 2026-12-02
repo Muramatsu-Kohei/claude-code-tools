@@ -67,10 +67,16 @@ node <リポジトリ>/claude-worklog/worklog.js list
 
 ## Ctrl+C の後の終了コード
 
-未計測。`cct.js` は SIGINT で先に死なず、子の終了を待ってその終了コードを返します。ただし `cct.cmd` 経由では cmd が
-「バッチ ジョブを終了しますか (Y/N)?」を出し、Y と答えると呼び出し元に見える終了コードは cmd のものになります。
-Git Bash の `cct` も、Windows では `exec` が node に置き換わらず bash が子を待つ形になります。
-`cct` と `cct.cmd` の両方で実測してから、ここに書きます。
+`cct.js` は SIGINT で先に死なず、子の終了を待ってその終了コードを返します。どちらの入口でも、node を直接起動して
+Ctrl+C したときと同じ値が呼び出し元に見えます(2026-12-02 に Windows 11 で実測。60 秒待つだけの子を Ctrl+C で止めた)。
+
+| 入口 | 呼び出し元 | cct 経由 | node を直接起動 |
+| --- | --- | --- | --- |
+| `cct.cmd` | PowerShell(Windows Terminal) | -1073741510 | -1073741510 |
+| `cct` | Git Bash(mintty) | 130 | 130 |
+
+-1073741510 は Windows の `STATUS_CONTROL_C_EXIT`(0xC000013A)です。`cct.cmd` の node の行は `(goto) 2>nul & node ...` で
+バッチの文脈を先に捨てているので、cmd の「バッチ ジョブを終了しますか (Y/N)?」は出ません。
 
 ## テスト
 
