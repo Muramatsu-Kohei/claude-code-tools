@@ -64,7 +64,9 @@ function readManifest(folder) {
   try {
     m = JSON.parse(fs.readFileSync(path.join(dir, 'cct.json'), 'utf8'));
   } catch (e) {
-    return e.code === 'ENOENT' ? { error: 'cct.json が見つからない', missing: true } : { error: `cct.json を読めない(${e.message})` };
+    // ENOENT に加え ENOTDIR(フォルダが同名のファイルに置き換わった)も「無い」扱い。EACCES/EPERM は
+    // 読めないだけで中身(名乗り)が分からず重複を否定できないので、欠落にせず問題として全体を止める
+    return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? { error: 'cct.json が見つからない', missing: true } : { error: `cct.json を読めない(${e.message})` };
   }
   if (!isObj(m) || !isObj(m.commands)) return { error: 'commands がオブジェクトでない' };
   const commands = {};
@@ -187,7 +189,7 @@ function run(entry, args) {
   child.on('close', (code, signal) => {
     if (failed) return; // 起動失敗では error の後にも close が来うる。案内つきの終了コードを上書きしない
     if (signal) err(`cct: 子プロセスが signal ${signal} で終了した`);
-    process.exitCode = Number.isInteger(code) && code >= 0 && code <= 255 ? code : 1;
+    process.exitCode = Number.isInteger(code) && code >= 0 ? code : 1; // Windows のクラッシュコード(3221225477 等)や 300 はそのまま返す。null・負(spawn 失敗の errno)だけ 1
   });
 }
 
@@ -344,22 +346,31 @@ function uninstall(args) {
     writeRegistry(r.reg);
     return 0;
   }
-  // 引数なし: 入口と登録簿を全部外す。登録簿が無い・壊れていても、既定の場所の入口は片付ける
-  // 登録簿が使えない、または shims キーが無いときは既定の場所にフォールバックする
-  const listed = r.state === 'ok' && r.reg.shims ? r.reg.shims : SHIM_NAMES.map((n) => path.join(BIN_DIR, n));
-  let left = 0;
+  // 引数なし: 入口と登録簿を全部外す。規則は 1 つ: 登録簿(と ~/.cct)を消してよいのは、候補の入口すべてが
+  // 「存在しない」「cct の印が無い(cct の物でない)」「消せた」のどれかに確定したときだけ。
+  // 読めない・消せないものが 1 つでもあれば登録簿を残し、やり直しで拾えるようにして非 0 で終わる。
+  // 候補は、既定の入口 ∪ 登録簿の shims。登録簿が無い・壊れている・shims が無い・空、の場合分けはこの和集合で吸収する
+  const cands = new Map();
+  const key = (f) => (process.platform === 'win32' ? fwd(f).toLowerCase() : fwd(f));
+  for (const n of SHIM_NAMES) { const f = path.join(BIN_DIR, n); cands.set(key(f), f); }
   if (r.state === 'broken') out(`注意: 登録簿が壊れている(${r.why})。既定の場所の入口だけを片付ける。`);
-  for (const f of listed) {
+  for (const f of (r.state === 'ok' && r.reg.shims) || []) {
     // 登録簿は壊れたり手で書き換えられたりしうるので、載っていても名前と印を確かめてから消す
     if (!path.isAbsolute(f) || !SHIM_NAMES.includes(path.basename(f))) { out(`消さない(入口の名前でない): ${f}`); continue; }
+    cands.set(key(f), f);
+  }
+  let left = 0;
+  for (const f of cands.values()) {
     let text;
-    try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') out(`消さない(読めない): ${f}`); continue; }
+    try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') { out(`消さない(読めない: ${e.code || e.message}): ${f}`); left++; } continue; }
     if (!hasMark(text)) { out(`消さない(cct の印が無い): ${f}`); continue; }
     try { fs.unlinkSync(f); } catch (e) { out(`消せなかった(${e.code || e.message}): ${f}`); left++; continue; }
     out(`削除: ${fwd(f)}`);
   }
-  // 消せない入口が残ったら登録簿も残す(uninstall のやり直しで残りを拾えるように)
-  if (left) return die(`入口を ${left} 個消せなかった。登録簿は残した。原因を直してから cct uninstall を打ち直す。`, []);
+  if (left) {
+    const kept = r.state === 'ok' ? '登録簿は残した。' : r.state === 'broken' ? '壊れた登録簿もそのまま残した。' : '';
+    return die(`入口を ${left} 個消せなかった(読めない・消せない)。${kept}原因を直してから cct uninstall を打ち直す。`, []);
+  }
   if (r.state !== 'missing') { fs.rmSync(REGISTRY, { force: true }); out(`削除: ${fwd(REGISTRY)}`); }
   try { fs.rmdirSync(path.dirname(REGISTRY)); } catch { /* 空でなければ残す */ }
   return 0;

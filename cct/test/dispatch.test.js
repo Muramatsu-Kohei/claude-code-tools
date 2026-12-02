@@ -182,4 +182,22 @@ const slash = (p) => p.replace(/\\/g, '/');
   check('cct.json があるのに壊れているときは、重複を否定できないので全体を止める', r.status !== 0 && ran(r) === undefined && /問題がある/.test(r.stderr), r.all);
 }
 
+// 10. 終了コードは 0〜255 に切り詰めず、そのまま返す(Windows のクラッシュコードなど)
+if (process.platform === 'win32') {
+  const sb = makeSandbox('dispatch-bigexit').standard();
+  sb.run(['install']);
+  const r = sb.run(['worklog', '--exit', '300']);
+  check('子が 300 で終わったら 300 が返る(Windows)', r.status === 300, `${r.status}\n${r.all}`);
+}
+
+// 11. 登録済みツールのフォルダがファイルに置き換わった場合も欠落として飛ばす(ENOTDIR)
+{
+  const sb = makeSandbox('dispatch-notdir').standard();
+  sb.run(['install']);
+  fs.rmSync(path.join(sb.repo, 'shutdown-after'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(sb.repo, 'shutdown-after'), 'ファイルに置き換わった');
+  const r = sb.run(['worklog', 'list']);
+  check('フォルダが同名のファイルに置き換わっても、警告して飛ばし他のツールは動く', r.status === 0 && ran(r)?.tag === 'claude-worklog' && /見つからない/.test(r.stderr), r.all);
+}
+
 report();

@@ -216,31 +216,57 @@ const exists = (p) => fs.existsSync(p);
       r2.status === 0 && !/パスを更新/.test(r2.stdout) && sb2.registry().tools['claude-worklog'].path === slash(path.join(sb2.repo, 'claude-worklog')), r2.all);
   }
 
-  // 消せない入口が残ったら、登録簿も残して非 0 で終わる。Windows では、削除を共有しないで開いたままの
-  // ファイルは unlink が失敗するので、PowerShell にそのまま開かせておく(標準入力が閉じたら終わる)
-  if (process.platform === 'win32') {
-    const sb3 = makeSandbox('uninstall-locked').standard();
-    sb3.run(['install']);
+  check('shims が空配列の登録簿でも、既定の場所の入口を片付ける', (() => {
+    const sbE = makeSandbox('uninstall-emptyshims').standard();
+    sbE.run(['install']);
+    const regE = sbE.registry();
+    regE.shims = [];
+    sbE.writeRegistry(regE);
+    const rE = sbE.run(['uninstall']);
+    return rE.status === 0 && !exists(sbE.shim('cct')) && !exists(sbE.shim('cct.cmd')) && !exists(sbE.registryFile);
+  })());
+}
+
+// 12. 入口を別プロセスに開かせたままにして、消せない・読めない場合を作る(Windows のみ)。
+// 共有を許さないで開いたファイルは unlink が失敗し(share=Read なら読めるが消せない、None なら読めもしない)、
+// 登録簿は残って非 0 になるはず。spawn した PowerShell の待ちは非同期なので、ここから先は Promise でつなぎ、
+// どの経路(spawn 失敗・早期終了・タイムアウト)でも report() をちょうど 1 回呼ぶ
+function holdOpen(file, share) {
+  return new Promise((resolve) => {
     const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `$f=[IO.File]::Open('${sb3.shim('cct.cmd').replace(/'/g, "''")}','Open','Read','Read'); Write-Output ready; [Console]::In.ReadToEnd() | Out-Null; $f.Close()`],
+      `$f=[IO.File]::Open('${file.replace(/'/g, "''")}','Open','Read','${share}'); Write-Output ready; [Console]::In.ReadToEnd() | Out-Null; $f.Close()`],
     { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
-    // 開き終わるまで待つ(最大 20 秒)。spawnSync の子を走らせている間イベントループが回らないので、ここは同期で待つ
-    const until = Date.now() + 20000;
-    let ready = false;
-    holder.stdout.on('data', (d) => { if (String(d).includes('ready')) ready = true; });
-    (async () => { while (!ready && Date.now() < until) await new Promise((res) => setTimeout(res, 50)); })().then(() => {
-      const r3 = sb3.run(['uninstall']);
-      check('消せない入口があれば報告して続け、登録簿は残して非 0',
-        ready && r3.status !== 0 && /消せなかった/.test(r3.stdout) && !exists(sb3.shim('cct')) && exists(sb3.shim('cct.cmd')) && exists(sb3.registryFile), r3.all);
-      holder.stdin.end();
-      holder.on('close', () => {
-        const r4 = sb3.run(['uninstall']);
-        check('原因を直してやり直すと、残った入口と登録簿が片付く', r4.status === 0 && !exists(sb3.shim('cct.cmd')) && !exists(sb3.registryFile), r4.all);
-        report();
-      });
-    });
-    return;
+    let settled = false;
+    const finish = (ok, why) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok, why, release: () => new Promise((res) => { holder.once('close', res); holder.once('error', res); try { holder.stdin.end(); } catch { res(); } if (holder.exitCode !== null) res(); }) });
+    };
+    const timer = setTimeout(() => finish(false, '20 秒以内に開き終わらなかった'), 20000);
+    holder.on('error', (e) => finish(false, `PowerShell を起動できない: ${e.message}`));
+    holder.on('close', () => finish(false, 'PowerShell が開く前に終了した'));
+    holder.stdout.on('data', (d) => { if (String(d).includes('ready')) finish(true); });
+  });
+}
+
+async function lockTests() {
+  for (const [share, label] of [['Read', '消せない'], ['None', '読めない']]) {
+    const sb3 = makeSandbox(`uninstall-locked-${share}`).standard();
+    sb3.run(['install']);
+    const h = await holdOpen(sb3.shim('cct.cmd'), share);
+    if (!h.ok) { check(`前提: 入口を開いたままにできる(${label})`, false, h.why); continue; }
+    const r3 = sb3.run(['uninstall']);
+    check(`${label}入口があれば報告して続け、登録簿は残して非 0`,
+      r3.status !== 0 && (share === 'Read' ? /消せなかった/ : /読めない/).test(r3.stdout) && !exists(sb3.shim('cct')) && exists(sb3.shim('cct.cmd')) && exists(sb3.registryFile) && !/登録簿は残した.*登録簿が無い/.test(r3.all), r3.all);
+    await h.release();
+    const r4 = sb3.run(['uninstall']);
+    check(`原因を直してやり直すと、残った入口と登録簿が片付く(${label})`, r4.status === 0 && !exists(sb3.shim('cct.cmd')) && !exists(sb3.registryFile), r4.all);
   }
 }
 
-report();
+if (process.platform === 'win32') {
+  lockTests().catch((e) => check('ロックのテストが例外で終わった', false, e.stack)).finally(report);
+} else {
+  report();
+}
