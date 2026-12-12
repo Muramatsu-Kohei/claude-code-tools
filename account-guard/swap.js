@@ -644,7 +644,8 @@ function isExpired(json) {
   return left !== null && left <= 0;
 }
 
-function expiryNote(json) {
+// quiet は退避スロット向け(slotNote 参照)。健全なときの「残り N 日」を出さず、警告だけを返す。
+function expiryNote(json, quiet = false) {
   // refreshToken が無い中身は、期限を見るまでもなく更新できない。accessToken だけで
   // 数時間動いたあと、マシン全体が /login のやり直しになる。無言で通さない。
   if (!refreshTokenOf(json)) return '  [refreshToken がありません: 更新できず数時間で切れます]';
@@ -652,7 +653,38 @@ function expiryNote(json) {
   if (left === null) return '  [失効期限が不明]';
   if (left <= 0) return '  [失効済み: /login のやり直しが必要]';
   const days = Math.floor(left / DAY_MS);
-  return days <= 1 ? '  [まもなく失効]' : `  [残り ${days} 日]`;
+  if (days <= 1) return '  [まもなく失効]';
+  return quiet ? '' : `  [残り ${days} 日]`;
+}
+
+// 退避スロットの注記。期限の「残り N 日」は出さず、退避した日を出す。
+// 退避したあとそのアカウントを使い続けると、Claude Code が accessToken を更新するたびに
+// refreshToken も入れ替わり(ローテート)、退避した側は期限の前でも無効になる。期限は退避した
+// 中身に書かれた値なので「残り 18 日」と健全に見え、2026-12 に実際それを信じて無効な退避を
+// 復元した(OAuth token revoked)。手元からは有効かどうかを確かめられない(確かめるには
+// サーバーで更新するしかなく、それ自体がトークンを入れ替える)ので、判断の材料になる
+// 「いつ退避したか」を出し、その後使ったかどうかは人に判断してもらう。
+// 失効・まもなく失効・refreshToken 欠けの警告はこれまでどおり出す(古さとは別の、確かな事実)。
+function slotNote(json, file) {
+  return savedAtNote(file) + expiryNote(json, true);
+}
+
+// 退避した日。スロットは writeAtomic でしか書かれないので、ファイルの更新日時が退避した時刻
+// (手でコピーした場合はその時刻)。表示のためだけに使うので、読めなければ省く(この注記の
+// 有無で判断を変える経路は無い)。
+function savedAtNote(file) {
+  let t;
+  try {
+    t = fs.statSync(file).mtime;
+  } catch {
+    return '';
+  }
+  const md = String(t.getMonth() + 1).padStart(2, '0') + '/' + String(t.getDate()).padStart(2, '0');
+  // 経過日数は暦日の差で数える。経過時間で数えると、昨夜 23 時の退避を今朝 1 時に見たとき
+  // 「12/12 に退避(今日)」と、日付と経過が食い違う。round は夏時間の 23/25 時間の日を吸収する。
+  const day0 = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day0(new Date()) - day0(t)) / DAY_MS);
+  return '  [' + md + ' に退避(' + (days <= 0 ? '今日' : days + ' 日前') + ')]';
 }
 
 // そのスロットを `swap <name>` で復元するとき --force が要るか。復元の手前にあるガードは
@@ -1627,7 +1659,7 @@ function cmdStatus() {
       // 印は来歴が指すスロットにだけ付ける。プラン種別で合わせると、同一プランの別アカウントに
       // まで印が付き、「これが現在のバックアップだ」と誤解したまま上書きさせてしまう。
       console.log((name === curSlot ? '* ' : '  ') + name.padEnd(8)
-        + (c ? expiryNote(c.json) : '  [読めません]')
+        + (c ? slotNote(c.json, accountFile(name)) : '  [読めません]')
         + (outdated.has(name) ? '  [現在のログインと内容が違います]' : ''));
     }
     // 来歴を読めないと curSlot が null になり、`*` 印も outdatedSlots の判定も丸ごと落ちる
@@ -2386,7 +2418,10 @@ function cmdSwap(target, force) {
   } catch (e) {
     currentNote = dropCurrentSlot(e);
   }
-  console.log('切り替え: ' + ((saved && saved.name) || 'なし') + ' -> ' + target + expiryNote(next.json));
+  // 復元元の退避した日を出す(slotNote 参照)。「残り N 日」と出していた頃は、無効になった古い
+  // 退避を戻した直後にも健全に見えていた。
+  console.log('切り替え: ' + ((saved && saved.name) || 'なし') + ' -> ' + target
+    + slotNote(next.json, accountFile(target)));
   console.log('注意: この変更はマシン全体に即座に効きます。稼働中の別セッションも切り替わります');
   if (currentNote) {
     console.log('  切り替え自体は済んでいます。ただし' + currentNote);

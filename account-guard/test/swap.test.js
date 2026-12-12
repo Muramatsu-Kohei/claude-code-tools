@@ -1323,11 +1323,11 @@ console.log('swap');
   });
   const r = runSwap(home, []);
   check('来歴が指すスロットの内容が現在と違えば印を付ける',
-    /pro\s+\[残り \d+ 日\]\s+\[現在のログインと内容が違います\]/.test(r.out), r.out + r.err);
+    /pro\s+\[\d\d\/\d\d に退避\(今日\)\]\s+\[現在のログインと内容が違います\]/.test(r.out), r.out + r.err);
   check('同じ資格情報を持つ別名スロットにも印を付ける(一致は証明)',
-    /mirror\s+\[残り \d+ 日\]\s+\[現在のログインと内容が違います\]/.test(r.out), r.out);
+    /mirror\s+\[\d\d\/\d\d に退避\(今日\)\]\s+\[現在のログインと内容が違います\]/.test(r.out), r.out);
   check('無関係のスロットには付けない',
-    r.out.split('\n').some(l => /^\s+team\s+\[残り \d+ 日\]$/.test(l)), r.out);
+    r.out.split('\n').some(l => /^\s+team\s+\[\d\d\/\d\d に退避\(今日\)\]$/.test(l)), r.out);
   check('2 つの可能性を並べて、断定はしない',
     /トークンが更新された/.test(r.out) && /\/login した/.test(r.out), r.out);
 }
@@ -1355,10 +1355,10 @@ console.log('swap');
   check('退避が成功する(前提条件)', s.code === 0, s.out + s.err);
   const r = runSwap(home, []);
   check('来歴のスロットは現在と一致するので印が付かない',
-    r.out.split('\n').some(l => /^\*\s*pro\s+\[残り \d+ 日\]$/.test(l)), r.out);
+    r.out.split('\n').some(l => /^\*\s*pro\s+\[\d\d\/\d\d に退避\(今日\)\]$/.test(l)), r.out);
   check('.replaced の控えと一致するだけの別名スロットには印を付けない(誤検知の回帰防止)',
-    r.out.split('\n').some(l => /^\s+mirror\s+\[残り \d+ 日\]$/.test(l))
-    && !/mirror\s+\[残り \d+ 日\]\s+\[現在のログインと内容が違います\]/.test(r.out), r.out + r.err);
+    r.out.split('\n').some(l => /^\s+mirror\s+\[\d\d\/\d\d に退避\(今日\)\]$/.test(l))
+    && !/mirror\s+\[\d\d\/\d\d に退避\(今日\)\]\s+\[現在のログインと内容が違います\]/.test(r.out), r.out + r.err);
 }
 
 // --- サブコマンドと同じ名前のスロットは作らせない ---
@@ -3304,6 +3304,41 @@ function pingLines(logPath) {
   check('端末では名前の検証エラーで中止する', r.code === 1, r.out + r.err);
   check('端末ではエラー文面が process.stderr を通る(fs.writeSync で直接書かない)',
     r.err.startsWith('[tty]エラー: アカウント名に使えない文字'), r.err);
+}
+
+// --- 退避スロットには「残り N 日」ではなく退避した日を出す ---
+// 退避したあとそのアカウントを使うと refreshToken が入れ替わり、退避は期限の前でも無効になる。
+// 期限(退避した中身に書かれた値)を「残り 18 日」と出していた頃は、無効な退避が健全に見えて
+// 実際にそれを復元した(2026-12)。手元から言えるのは「いつ退避したか」なので、それを出す。
+{
+  const home = sandbox('slot-shows-saved-date', {
+    current: creds('team', { token: 'team-live' }),
+    accounts: {
+      team: creds('team', { token: 'team-live' }),
+      pro: creds('pro', { token: 'pro-old' }),
+      dying: creds('pro', { token: 'pro-dying', expiresInDays: 1 }),
+      dead: creds('pro', { token: 'pro-dead', expiresInDays: -1 }),
+    },
+    slot: 'team',
+  });
+  // 11 暦日前の正午(実行時刻に関わらず暦日の差が 11 になる)
+  const now = new Date();
+  const old = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 11, 12, 0, 0);
+  fs.utimesSync(acctPath(home, 'pro'), old, old);
+  const md = String(old.getMonth() + 1).padStart(2, '0') + '/' + String(old.getDate()).padStart(2, '0');
+  const r = runSwap(home, []);
+  check('退避スロットに退避した日と経過日数を出す',
+    new RegExp('^\\s+pro\\s+\\[' + md.replace('/', '\\/') + ' に退避\\(11 日前\\)\\]$', 'm').test(r.out), r.out + r.err);
+  check('退避スロットには「残り N 日」を出さない',
+    !r.out.split('\n').some(l => /^[* ]\s*\w+\s+.*\[残り \d+ 日\]/.test(l)), r.out);
+  check('現在のログインの行は期限(残り N 日)を出したまま', /\.credentials\.json\s+\[残り \d+ 日\]/.test(r.out), r.out);
+  check('まもなく失効は警告として残す', /dying\s+\[\d\d\/\d\d に退避\(今日\)\]\s+\[まもなく失効\]/.test(r.out), r.out);
+  check('失効済みは警告として残す', /dead\s+\[\d\d\/\d\d に退避\(今日\)\]\s+\[失効済み/.test(r.out), r.out);
+
+  const s = runSwap(home, ['pro']);
+  check('切り替えの行にも復元元の退避した日を出す',
+    s.code === 0 && new RegExp('切り替え: team -> pro  \\[' + md.replace('/', '\\/') + ' に退避\\(11 日前\\)\\]$', 'm').test(s.out),
+    s.out + s.err);
 }
 
 // --- accountUuid / organizationUuid による同一性の判定 ---
