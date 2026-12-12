@@ -3378,6 +3378,24 @@ function pingLines(logPath) {
   check('uuid: 現在のプランのスロットへの退避を案内する', /swap save max$/m.test(r.out), r.out);
 }
 
+// プラン変更前の退避の案内で、現在のプラン名のスロットに別アカウントが入っているなら、
+// その名前は上書きガードで止まるので案内しない(案内どおり打つと止まる、を作らない)。
+{
+  const home = sandbox('uuid-plan-changed-own-slot-taken', {
+    current: creds('max', { token: 'max-A', acct: 'A' }),
+    accounts: {
+      pro: creds('pro', { token: 'pro-A-old', acct: 'A' }),
+      max: creds('max', { token: 'max-B', acct: 'B' }),
+    },
+    slot: 'pro',
+  });
+  const r = runSwap(home, ['pro']);
+  check('uuid: 現在のプラン名のスロットが別アカウントなら、その名前への退避を案内しない',
+    !/swap save max/.test(r.out) && /swap save <別名>$/m.test(r.out), r.out + r.err);
+  const s = runSwap(home, ['save', 'max']);
+  check('前提: そのスロットへの退避は実際に上書きガードで止まる', s.code === 1, s.out + s.err);
+}
+
 // 復元先の名前を打ち間違えたときの一覧。同じアカウントの古い退避に `swap <name> --force` を
 // 出すと、--force が identity === 'same' の短絡を越えて、ローテート前のトークンを書き戻す。
 {

@@ -551,11 +551,15 @@ function sameAccountLines(cur, slotJson, name) {
   if (planDiffers(cur.json, slotJson)) {
     // 退避名はファイル名に使える形へ潰した名前(accountNameOf)。生の subscriptionType を
     // そのまま出すと、空白などを含む値で打てないコマンドになる。
+    // 案内する名前は、実際に退避する saveInto と同じ overwriteGate に通す。そのスロットに
+    // 別のアカウントが入っていれば、案内どおり打っても上書きガードで止まるので、別名を案内する
+    // (saveFirstText と同じ倒し方。条件を書き写さず判定そのものを呼ぶ)。
     const own = accountNameOf(cur.json);
+    const usable = own && own !== name && restorableByName(own) && !overwriteGate(cur, own).blocked;
     return [
       name + ' は現在のログインと同じアカウントの、プラン変更前(' + then + ' → ' + now + ')の退避です。'
         + '復元すると古いトークンに戻るため、切り替え先になりません',
-      '現在のログインを退避するなら: swap save ' + (own && restorableByName(own) ? own : '<name>'),
+      '現在のログインを退避するなら: swap save ' + (usable ? own : '<別名>'),
       '不要になった ' + name + ' の退避は手で削除して構いません: ' + accountFile(name),
     ];
   }
