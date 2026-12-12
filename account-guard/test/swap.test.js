@@ -3347,7 +3347,7 @@ function pingLines(logPath) {
   const r = runSwap(home, ['team']);
   check('uuid: 同じアカウントなら成功で終える', r.code === 0, r.out + r.err);
   check('uuid: 同じアカウントだと言い切り、名前つきの更新を案内する',
-    /同じアカウントでログインしています/.test(r.out) && /^\s+swap save team$/m.test(r.out), r.out);
+    /同じアカウントでログインしています/.test(r.out) && /最新にするなら: swap save team$/m.test(r.out), r.out);
   check('uuid: 同じアカウントなら古い退避を復元しない', tokenOf(credPath(home)) === 'team-new');
   const s = runSwap(home, ['save', 'team']);
   check('uuid: 案内どおり --force なしで退避を最新にできる',
@@ -3372,6 +3372,28 @@ function pingLines(logPath) {
     r.code === 0 && tokenOf(credPath(home)) === 'max-live', r.out + r.err);
   check('uuid: 失効の案内ではなく同じアカウントの案内を出す',
     /同じアカウントでログインしています/.test(r.out) && !/失効/.test(r.out + r.err), r.out + r.err);
+  // `swap save pro` を勧めると、pro という名前のスロットに max の中身が入る(名前と中身の食い違い)
+  check('uuid: プラン変更前の退避には、旧プラン名のスロットへの退避を勧めない',
+    !/swap save pro\b/.test(r.out) && /プラン変更前\(pro → max\)/.test(r.out), r.out);
+  check('uuid: 現在のプランのスロットへの退避を案内する', /swap save max$/m.test(r.out), r.out);
+}
+
+// 復元先の名前を打ち間違えたときの一覧。同じアカウントの古い退避に `swap <name> --force` を
+// 出すと、--force が identity === 'same' の短絡を越えて、ローテート前のトークンを書き戻す。
+{
+  const home = sandbox('uuid-missing-target-lists-same-account', {
+    current: creds('team', { token: 'team-new', acct: 'A' }),
+    accounts: {
+      work: creds('team', { token: 'team-old', acct: 'A' }),
+      other: creds('pro', { token: 'pro-B', acct: 'B' }),
+    },
+    slot: 'work',
+  });
+  const r = runSwap(home, ['typo']);
+  const text = r.out + r.err;
+  check('uuid: 一覧は同じアカウントの古い退避を復元コマンドとして出さない', !/swap work( --force)?\n/.test(text + '\n') && !/swap work --force/.test(text), text);
+  check('uuid: 一覧は同じアカウントの古い退避に更新の手を添える', /最新にするなら: swap save work/.test(text), text);
+  check('uuid: 一覧は別アカウントのスロットを --force なしで出す', /^\s+swap other$/m.test(text), text);
 }
 
 // 同一プランの別アカウント。従来は見分けられず --force を要求していた。uuid で別だと分かれば通す。

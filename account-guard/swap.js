@@ -535,6 +535,37 @@ function provenDistinct(a, b) {
   return id ? id === 'different' : planDiffers(a, b);
 }
 
+// 現在のログインと同じアカウント(identity === 'same')の別世代が入ったスロット name について、
+// 「なぜ切り替え先にならないか」と次の一手を返す(行の配列。インデントは呼び出し側が付ける)。
+// cmdSwap の短絡と「退避されていません」の一覧の 2 か所が同じ文面を出すので、ここに集める
+// (一覧の側だけ `swap <name> --force` を案内していて、打つとローテート前のトークンを書き戻していた)。
+// 理由は 2 つあり、次の一手が違う:
+//   プラン種別が同じ … 退避のあとトークンが更新された。`swap save <name>` で最新にする
+//   プラン種別が違う … プラン変更前(Pro → Max など)の退避。`swap save <name>` を勧めると、
+//                      プラン名のスロットに別のプランの中身が入り、名前と中身が食い違う。
+//                      最新にする先は現在のプランのスロットなので、そちらへの退避と、不要に
+//                      なった旧スロットの削除を案内する(削除は人の判断に任せ、ここでは消さない)
+function sameAccountLines(cur, slotJson, name) {
+  const now = subscriptionTypeOf(cur.json);
+  const then = subscriptionTypeOf(slotJson);
+  if (planDiffers(cur.json, slotJson)) {
+    // 退避名はファイル名に使える形へ潰した名前(accountNameOf)。生の subscriptionType を
+    // そのまま出すと、空白などを含む値で打てないコマンドになる。
+    const own = accountNameOf(cur.json);
+    return [
+      name + ' は現在のログインと同じアカウントの、プラン変更前(' + then + ' → ' + now + ')の退避です。'
+        + '復元すると古いトークンに戻るため、切り替え先になりません',
+      '現在のログインを退避するなら: swap save ' + (own && restorableByName(own) ? own : '<name>'),
+      '不要になった ' + name + ' の退避は手で削除して構いません: ' + accountFile(name),
+    ];
+  }
+  return [
+    name + ' は現在のログインと同じアカウントの、トークンが更新される前の古い退避です。'
+      + '復元すると古いトークンに戻るため、切り替え先になりません',
+    '最新にするなら: swap save ' + name,
+  ];
+}
+
 // プラン種別をそのままファイル名にすると、空白などファイル名に使えない文字が混ざりうる
 // (将来 subscriptionType が "max 20x" のような値になった場合)。弾いて止めてしまうと
 // swap 経由の切り替えが恒久的に不能になるため、名前として使える形に潰して先に進める。
@@ -1896,6 +1927,12 @@ function cmdSwap(target, force) {
               + '使うには、Claude Code で `/login` してから `swap save <別名>` で退避してください',
           };
         }
+        // 同じアカウントの別世代も切り替え先にならない。needsForceToRestore はこれに --force を
+        // 付けて「打てるコマンド」として出すが、--force は cmdSwap の identity === 'same' の短絡を
+        // 越えるので、打つとローテート前のトークンをマシン全体へ書き戻す。
+        if (cur && accountIdentity(cur.json, c.json) === 'same') {
+          return { runnable: false, body: sameAccountLines(cur, c.json, name).join('\n      ') };
+        }
         const sameAsTarget = !!cur && curSlotOf === name;
         const restore = 'swap ' + name
           + (needsForceToRestore(cur ? cur.json : null, c.json, curUnsavable) ? ' --force' : '');
@@ -2142,8 +2179,7 @@ function cmdSwap(target, force) {
   // target 以外のスロットに書きうる。同じアカウントなので上書きガードには当たらない。
   if (cur && !force && identity === 'same') {
     console.log('すでに ' + target + ' と同じアカウントでログインしています。認証は変更しませんでした');
-    console.log('  ' + target + ' の退避はトークンが更新される前の古い内容です。最新にしてください:');
-    console.log('    swap save ' + target);
+    for (const line of sameAccountLines(cur, next.json, target)) console.log('  ' + line);
     return;
   }
 
