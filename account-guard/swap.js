@@ -10,8 +10,10 @@
 // (§1.3)。したがってタイマーやフックから自動実行してはならない。人が意図して叩くこと。
 //
 // == アカウントの同一性は「証明できたこと」だけで判断する ==
-// credentials には uuid やメールアドレスのような identity フィールドが無い
-// (credentials.js のコメント参照)。使える材料は 3 つあり、証明できる範囲が違う。
+// 2026-12 以降の credentials には accountUuid / organizationUuid が入る。現在と退避の両方に
+// 揃っていれば、それで同じアカウントか別アカウントかを言い切る(accountIdentity / provenDistinct)。
+// 以下はどちらかに無いとき(それより前に退避した中身)の材料で、当時の credentials には
+// identity フィールドが無かった(credentials.js のコメント参照)。3 つあり、証明できる範囲が違う。
 //   1. refreshToken の一致 … 「同じ資格情報」の証明(強い)。ローテートすると使えなくなる
 //   2. subscriptionType の不一致 … 「同じアカウントの同じ世代ではない」まで(中くらい)。
 //      別アカウントの証明ではない: 同じアカウントがプランを変えると(Pro → Max)、変更前に
@@ -499,6 +501,40 @@ function planDiffers(a, b) {
   return !!x && !!y && x !== y;
 }
 
+// アカウントの同一性の証明。Claude Code は credentials に accountUuid と organizationUuid を
+// 書くようになった(2026-12 に確認。それより前の退避には無い)。冒頭の 3 つの材料では原理的に
+// 見分けられなかった「トークンが更新された同じアカウント」と「ツールを通さずに /login した
+// 別アカウント」を、この組が揃っていれば言い切れる。
+// organizationUuid まで組にするのは、同じ人が個人(Pro)と組織(Team)の両方に属すると
+// accountUuid だけでは一致してしまうため(切り替えの単位としては別物)。
+// 片側でも欠けていれば null(判定不能)を返し、呼び出し側は従来の材料に任せる。欠けを
+// 「別」と読むと、uuid の無い古い退避がすべて別アカウント扱いになり、ローテート前の
+// 同じアカウントを --force なしで書き戻してしまう。
+function identityKeyOf(json) {
+  const o = json?.claudeAiOauth;
+  const a = o?.accountUuid;
+  const g = o?.organizationUuid;
+  return typeof a === 'string' && a && typeof g === 'string' && g ? a + '/' + g : null;
+}
+
+// 'same' | 'different' | null(判定不能)
+function accountIdentity(a, b) {
+  const x = identityKeyOf(a);
+  const y = identityKeyOf(b);
+  if (!x || !y) return null;
+  return x === y ? 'same' : 'different';
+}
+
+// 「同じアカウントの別の世代ではない」と言えるか。復元を --force なしで通す条件と、来歴の
+// 指すスロットへの退避を止める条件は、どちらもこの 1 つの問いなので判定をここに集める
+// (案内する側と実際に止める側で条件を書き写すと、片方だけ直して「案内どおり打つと止まる」が
+// 再発する)。identity が分かればそれで決め、同じアカウントならプラン種別が食い違っていても
+// 偽を返す(プラン変更前の古い退避)。分からなければ従来どおりプラン種別の食い違いで代用する。
+function provenDistinct(a, b) {
+  const id = accountIdentity(a, b);
+  return id ? id === 'different' : planDiffers(a, b);
+}
+
 // プラン種別をそのままファイル名にすると、空白などファイル名に使えない文字が混ざりうる
 // (将来 subscriptionType が "max 20x" のような値になった場合)。弾いて止めてしまうと
 // swap 経由の切り替えが恒久的に不能になるため、名前として使える形に潰して先に進める。
@@ -603,7 +639,7 @@ function needsForceToRestore(fromJson, slotJson, curUnsavable) {
   if (curUnsavable) return true;
   if (!slotJson) return true;
   if (isExpired(slotJson) || !refreshTokenOf(slotJson) || !subscriptionTypeOf(slotJson)) return true;
-  return fromJson ? !planDiffers(fromJson, slotJson) : false;
+  return fromJson ? !provenDistinct(fromJson, slotJson) : false;
 }
 
 // existsSync だけを盾に readdirSync していた頃は、ACCOUNTS_DIR が手違いでファイルとして
@@ -1123,6 +1159,10 @@ function staleSlots(cur, name, oldToken) {
 function driftedProvenance(cur, name, prevSlot) {
   if (!prevSlot || prevSlot === name) return null;
   const c = readCredsOrNull(accountFile(prevSlot));
+  // 別アカウントだと証明できるなら、そのスロットは相手の最新の退避であって古くはない
+  // (来歴のほうが /login で古くなっただけ)。挙げると「更新してください」の案内が付き、
+  // 打てば相手の唯一の退避を現在のログインで潰す。
+  if (c && accountIdentity(cur.json, c.json) === 'different') return null;
   return c && !sameCreds(cur.json, c.json) ? prevSlot : null;
 }
 
@@ -1147,10 +1187,14 @@ function overwriteGate(cur, name, prevSlot) {
   // 「別アカウントだと証明できる」場合は来歴より証明を優先して止める。
   const slot = prevSlot !== undefined ? prevSlot : readCurrentSlot();
   const provenance = slot === name;
-  const different = old ? planDiffers(cur.json, old.json) : false;
+  // 同じアカウントだと証明できれば、来歴の有無もプラン種別も問わず上書きを通す(現在の
+  // ログインがそのアカウントの最新で、旧内容は writeSlot が .replaced に退ける)。
+  // 別アカウントだと証明できれば、来歴が一致していても止める(different が真になる)。
+  const identity = old ? accountIdentity(cur.json, old.json) : null;
+  const different = old ? provenDistinct(cur.json, old.json) : false;
   return {
-    old, prevSlot: slot, provenance, different,
-    blocked: exists && !identical && (!provenance || different),
+    old, prevSlot: slot, provenance, different, identity,
+    blocked: exists && !identical && identity !== 'same' && (!provenance || different),
   };
 }
 
@@ -1158,25 +1202,38 @@ function overwriteGate(cur, name, prevSlot) {
 // 当たった場合(cmdSwap)、退避の手順だけを出しても要求された切り替えは終わらず、続きは人の
 // 推測任せになる(プラン種別が食い違う組み合わせでは手前のガードが 1 つも発火しないので、
 // この中止が切り替えに対する唯一の案内になる)。退避そのものが目的の cmdSave からは渡らない。
-function failOverwrite(name, old, provenance, different, afterCmd) {
+// identity は overwriteGate が返した同一性('same' は上書きガードに当たらないので、ここへ来るのは
+// 'different' か null)。別アカウントだと証明できたときは、見分けられないという言い方をしない
+// (断定できることを曖昧に伝えると、利用者は「同じアカウントかもしれない」側を選んで --force で
+// 相手の退避を潰しうる)。
+function failOverwrite(name, old, provenance, different, afterCmd, identity) {
   const theirs = old ? subscriptionTypeOf(old.json) : null;
   const after = afterCmd ? '\n    ' + afterCmd : '';
-  fail('退避先 ' + name + ' には現在と違う認証情報が入っています'
+  const proven = identity === 'different';
+  fail('退避先 ' + name + ' には' + (proven ? '別のアカウントの' : '現在と違う') + '認証情報が入っています'
     + (theirs ? '(プラン: ' + theirs + ')' : '(中身を読めないため確認できません)')
-    + (different
-      ? '\n  プラン種別が現在のログインと違います。別のアカウントか、同じアカウントの'
-        + 'プラン変更前の退避かのどちらかです'
+    + (proven
+      ? '\n  accountUuid / organizationUuid が現在のログインと違います'
         + (provenance
-          ? '\n  来歴は ' + name + ' を指しているので、このツールを通さずに /login したか、'
-            + '退避のあとプランが変わったかで食い違っています'
+          ? '\n  来歴は ' + name + ' を指していますが、このツールを通さずに別のアカウントへ /login '
+            + 'したため食い違っています'
           : '')
-      : '\n  同じアカウントの古い退避かもしれませんし、別のアカウントかもしれません'
-        + '(credentials に identity が無いため、このツールでは見分けられません)')
+      : different
+        ? '\n  プラン種別が現在のログインと違います。別のアカウントか、同じアカウントの'
+          + 'プラン変更前の退避かのどちらかです'
+          + (provenance
+            ? '\n  来歴は ' + name + ' を指しているので、このツールを通さずに /login したか、'
+              + '退避のあとプランが変わったかで食い違っています'
+            : '')
+        : '\n  同じアカウントの古い退避かもしれませんし、別のアカウントかもしれません'
+          + '(どちらかに accountUuid が無いため、このツールでは見分けられません)')
     + '\n  上書きすると、そのアカウントのバックアップが最新でなくなります。'
     + '現在のログインはそのままです'
     + '\n  何も壊さずに退避するなら(既存のスロットには触りません):'
     + '\n    swap save <別名>' + after
-    + '\n  同じアカウントだと分かっていて上書きするなら(旧内容は .replaced に控えを残します):'
+    + (proven
+      ? '\n  それでも上書きするなら(相手の退避は .replaced に控えを残します):'
+      : '\n  同じアカウントだと分かっていて上書きするなら(旧内容は .replaced に控えを残します):')
     + '\n    swap save ' + name + ' --force' + after);
 }
 
@@ -1238,7 +1295,7 @@ function saveInto(cur, name, forceOverwrite, afterCmd) {
   const oldToken = g.old ? refreshTokenOf(g.old.json) : null;
 
   if (g.blocked && !forceOverwrite) {
-    failOverwrite(name, g.old, g.provenance, g.different, afterCmd);
+    failOverwrite(name, g.old, g.provenance, g.different, afterCmd, g.identity);
   }
 
   // 他スロットの状態は書き込みの前に見る(書いたあとでは、退けた旧内容がどこに複製として
@@ -1458,6 +1515,9 @@ function outdatedSlots(cur, curSlot, savedCreds) {
   if (!cur || !curSlot) return new Set();
   const c = savedCreds.get(curSlot);
   if (!c || sameCreds(cur.json, c.json)) return new Set();
+  // 別アカウントだと証明できるなら、来歴が古いだけで、そのスロットは相手の最新の退避
+  // (driftedProvenance と同じ理由で印を付けない)。
+  if (accountIdentity(cur.json, c.json) === 'different') return new Set();
   const token = refreshTokenOf(c.json);
   if (!token) return new Set([curSlot]);
   const holding = [...savedCreds.entries()]
@@ -2013,7 +2073,10 @@ function cmdSwap(target, force) {
   // 切り替え後の戻し方でそれぞれ再現した。値も文字列の組み立ても、ここ 1 箇所に集める。
   //   復元側 … 同一プラン・失効済み・refreshToken 欠け・subscriptionType 欠けのどれかで止まる
   //   退避側 … 来歴が一致していてもプラン種別が食い違えば止まる
-  const planned = cur ? planDiffers(cur.json, next.json) : false;
+  // 名前は「プラン種別が違う」だった頃のまま残しているが、中身は provenDistinct(identity が
+  // 分かればそれで、分からなければプラン種別で決める)。identity は案内の言い方を選ぶためだけに持つ。
+  const planned = cur ? provenDistinct(cur.json, next.json) : false;
+  const identity = cur ? accountIdentity(cur.json, next.json) : null;
 
   // needsForceToRestore はモジュールスコープに定義してある(このファイル冒頭寄りの
   // isExpired の近く)。「退避されていません」案内(target が存在しないとき)からも同じ判定を
@@ -2068,6 +2131,22 @@ function cmdSwap(target, force) {
       + saveFirstWhy
     : '\n  現在のログインはそのままです。承知のうえで復元するなら: swap ' + target + ' --force';
 
+  // 現在のログインが target と同じアカウント(の別の世代)だと証明できる場合。中身が違うのは
+  // 退避のあとトークンが更新されたからで、復元はローテート前に戻す退化にしかならない。
+  // 来歴に関わらず言い切れるので、来歴を見る分岐や復元先の健全性チェックより前に置く
+  // (後ろだと、古い退避が失効しているだけで「失効しています。--force で復元」と、
+  //  打つと認証が通らなくなる手を案内してしまう)。
+  // 要求されたアカウントには既にログインしているので、終了コードは成功にする(来歴の分岐が
+  // 失敗にしている理由は「別のアカウントのまま次の処理へ進む」ことで、ここでは起きない)。
+  // 更新は名前を明示する。素の `swap save` は来歴かプラン種別から退避先を決めるので、
+  // target 以外のスロットに書きうる。同じアカウントなので上書きガードには当たらない。
+  if (cur && !force && identity === 'same') {
+    console.log('すでに ' + target + ' と同じアカウントでログインしています。認証は変更しませんでした');
+    console.log('  ' + target + ' の退避はトークンが更新される前の古い内容です。最新にしてください:');
+    console.log('    swap save ' + target);
+    return;
+  }
+
   // 失効済みの復元先は切り替える前に止める。上書きしてから気づいてもマシン全体が
   // 未ログインになっており、稼働中の別セッションも次のリクエストで認証エラーになる。
   if (isExpired(next.json) && !force) {
@@ -2096,7 +2175,8 @@ function cmdSwap(target, force) {
   const provenance = curSlot;
   // cur が無い(未ログイン・読めない)ときは「すでに復元済み」とは言えない。来歴だけを見て
   // ここで止めると、credentials を失った人が退避を復元できない行き止まりになる。
-  if (cur && provenance === target && !force) {
+  // identity が分かるときは下の 2 つの分岐が引き受ける(ここは判定できないときだけ)。
+  if (cur && provenance === target && !force && !identity) {
     // 来歴が一致していて中身が違う理由は 2 つあり、どちらかは判別できない。
     //   a) 退避したあとトークンがローテートした … 現在のほうが新しく、復元は退化にしかならない
     //   b) このツールを通さずに /login した … 現在は別アカウントで、退避を復元したい
@@ -2121,6 +2201,28 @@ function cmdSwap(target, force) {
     // process.exit だと、Windows でパイプへ流している場合に直前の console.log がまだ書き終わって
     // おらず、肝心の次の一手が切れて届かないことがある。exitCode を立てて自然に抜ければ、
     // 出力を出し切ってから同じ終了コードで終わる。
+    process.exitCode = 1;
+    return;
+  }
+
+  // 上の分岐の b を identity で言い切れる場合(a は手前の identity === 'same' の分岐が引き受ける)。
+  // 言い切れるのに両方の手を並べると、b の人が a 向けの `swap save --force` を選んで、
+  // 別アカウントの退避を現在のログインで潰しうる(実際に、別アカウントへ /login した直後の
+  // 案内で先頭に出ていた)。
+  if (cur && provenance === target && !force && identity === 'different') {
+    console.log('来歴は ' + target + ' を指していますが、現在のログインは ' + target
+      + ' とは別のアカウントです。認証は変更しませんでした');
+    console.log('  このツールを通さずに /login したため、来歴が古くなっています');
+    console.log('  ' + target + ' に切り替えるなら、先に現在を別名で退避してから復元します:');
+    console.log('    swap save <別名>');
+    console.log('    ' + restoreCmd);
+    // 退避のあと /login するまで target を使っていたなら、その間にトークンが更新されていて、
+    // 退避の中身はもう通らない(最新の資格情報は /login で上書きされて失われている)。
+    // ここからはどちらだったかを判定できないので、通らなかったときの次の一手まで出しておく。
+    console.log('  ' + target + ' の退避のあとに ' + target + ' を使っていた場合、退避は古くなっていて'
+      + '認証が通らないことがあります。そのときは /login で ' + target + ' に入り直し、'
+      + '退避を最新にしてください(同じアカウントなので --force は要りません):');
+    console.log('    swap save ' + target);
     process.exitCode = 1;
     return;
   }
@@ -2155,6 +2257,8 @@ function cmdSwap(target, force) {
   // そこでも復元は退化になる。ただしここで止めると日常の切り替えが常に --force を要求し、
   // 旗の意味が摩耗して本当に危ない場面でも素通りするので、進む代わりに戻し方を必ず添える
   // (この時点で現在のログインは退避済みなので、元に戻す手は必ず残っている)。
+  // identity が分かるときは planned(= provenDistinct)がそれで決まるので、ここへ来るのは
+  // identity が分からないときだけ(同じアカウントなら手前の identity === 'same' の分岐で終わっている)。
   if (cur && !force && !planned) {
     const type = subscriptionTypeOf(cur.json);
     // 案内する --force が退避の段で止まらないかは、上の forceHint と同じ判定

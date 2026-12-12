@@ -41,7 +41,10 @@ const { check, report } = makeHarness();
 // 再現できる(将来の構造変更や、手で編集された退避ファイルを想定した経路の検証に使う)。
 // noRefresh は refreshToken を持たない中身(手で編集された退避、将来の構造変更)。readCreds は
 // accessToken しか見ないので、この形でも「読める」ものとして通ってしまう経路の検証に使う。
-function creds(subscriptionType, { token, expiresInDays = 30, noRefresh = false } = {}) {
+// acct はアカウントの同一性(accountUuid / organizationUuid)。省略すると uuid の無い中身
+// (2026-12 より前の Claude Code が書いた形)になり、従来の判定経路を通る。org を省くと
+// acct から作る(同じ acct なら同じ組織)。
+function creds(subscriptionType, { token, expiresInDays = 30, noRefresh = false, acct, org } = {}) {
   const t = token || 'tok-' + (subscriptionType || 'none');
   const oauth = {
     accessToken: t,
@@ -49,6 +52,10 @@ function creds(subscriptionType, { token, expiresInDays = 30, noRefresh = false 
   };
   if (!noRefresh) oauth.refreshToken = 'refresh-' + t;
   if (subscriptionType) oauth.subscriptionType = subscriptionType;
+  if (acct) {
+    oauth.accountUuid = 'acct-' + acct;
+    oauth.organizationUuid = 'org-' + (org || acct);
+  }
   return { claudeAiOauth: oauth };
 }
 
@@ -3297,6 +3304,157 @@ function pingLines(logPath) {
   check('端末では名前の検証エラーで中止する', r.code === 1, r.out + r.err);
   check('端末ではエラー文面が process.stderr を通る(fs.writeSync で直接書かない)',
     r.err.startsWith('[tty]エラー: アカウント名に使えない文字'), r.err);
+}
+
+// --- accountUuid / organizationUuid による同一性の判定 ---
+// 2026-12 の実例: team を使い続けたあと、ツールを通さずに pro へ /login した。来歴は team の
+// ままで、`swap team` は「退避を最新にします: swap save --force」を先頭に案内していた。打つと
+// team の退避を pro のログインで潰す。uuid が揃っていれば別アカウントだと言い切れるので、
+// その手は出さず、別名で退避してから復元する手順だけを出す。
+{
+  const home = sandbox('uuid-login-other-account', {
+    current: creds('pro', { token: 'pro-live', acct: 'B' }),
+    accounts: { team: creds('team', { token: 'team-old', acct: 'A' }) },
+    slot: 'team',
+  });
+  const r = runSwap(home, ['team']);
+  check('uuid: 別アカウントへ /login した後の swap は切り替えずに失敗で終わる', r.code === 1, r.out + r.err);
+  check('uuid: 別のアカウントだと言い切る', /現在のログインは team とは別のアカウントです/.test(r.out), r.out);
+  check('uuid: 退避を潰す `swap save --force` を案内しない', !/swap save --force/.test(r.out), r.out);
+  check('uuid: 別名で退避してから --force なしで復元する手順を出す',
+    /swap save <別名>\n\s+swap team\n/.test(r.out), r.out);
+  check('uuid: credentials は変わらない', tokenOf(credPath(home)) === 'pro-live');
+  check('uuid: team の退避は変わらない', tokenOf(acctPath(home, 'team')) === 'team-old');
+
+  // 案内どおり打つと切り替えまで通る
+  const s = runSwap(home, ['save', 'pro']);
+  check('uuid: 案内どおり別名で退避できる', s.code === 0, s.out + s.err);
+  check('uuid: 来歴が team を指していたことを「古いかもしれない」と挙げない(別アカウントの最新の退避)',
+    !/team の根拠は来歴だけ/.test(s.out) && !/今回の退避と内容が違うスロット/.test(s.out), s.out);
+  const t = runSwap(home, ['team']);
+  check('uuid: 続けて --force なしで team へ切り替えられる', t.code === 0 && tokenOf(credPath(home)) === 'team-old',
+    t.out + t.err);
+}
+
+// 同じアカウントのトークンが更新されただけ(来歴も一致)。復元はローテート前に戻す退化なので
+// しないが、要求されたアカウントには既にログインしているので成功で終える。
+{
+  const home = sandbox('uuid-rotated-same-account', {
+    current: creds('team', { token: 'team-new', acct: 'A' }),
+    accounts: { team: creds('team', { token: 'team-old', acct: 'A' }) },
+    slot: 'team',
+  });
+  const r = runSwap(home, ['team']);
+  check('uuid: 同じアカウントなら成功で終える', r.code === 0, r.out + r.err);
+  check('uuid: 同じアカウントだと言い切り、名前つきの更新を案内する',
+    /同じアカウントでログインしています/.test(r.out) && /^\s+swap save team$/m.test(r.out), r.out);
+  check('uuid: 同じアカウントなら古い退避を復元しない', tokenOf(credPath(home)) === 'team-new');
+  const s = runSwap(home, ['save', 'team']);
+  check('uuid: 案内どおり --force なしで退避を最新にできる',
+    s.code === 0 && tokenOf(acctPath(home, 'team')) === 'team-new', s.out + s.err);
+  check('uuid: 押し出した古い退避は .replaced に残る', replacedFiles(home, 'team').length === 1);
+}
+
+// 同じアカウントのプラン変更(Pro → Max)前の退避。プラン種別が違うので従来は --force なしで
+// 復元していた(planDiffers は「別アカウント」の証明ではない)。uuid で同じだと分かれば止める。
+// 健全性チェックより前で判定するので、古い退避が失効していても「--force で復元」とは言わない。
+{
+  const home = sandbox('uuid-plan-changed', {
+    current: creds('max', { token: 'max-live', acct: 'A' }),
+    accounts: {
+      max: creds('max', { token: 'max-live', acct: 'A' }),
+      pro: creds('pro', { token: 'pro-old', acct: 'A', expiresInDays: -1 }),
+    },
+    slot: 'max',
+  });
+  const r = runSwap(home, ['pro']);
+  check('uuid: プラン変更前の同じアカウントの退避は復元しない',
+    r.code === 0 && tokenOf(credPath(home)) === 'max-live', r.out + r.err);
+  check('uuid: 失効の案内ではなく同じアカウントの案内を出す',
+    /同じアカウントでログインしています/.test(r.out) && !/失効/.test(r.out + r.err), r.out + r.err);
+}
+
+// 同一プランの別アカウント。従来は見分けられず --force を要求していた。uuid で別だと分かれば通す。
+{
+  const home = sandbox('uuid-same-plan-other-account', {
+    current: creds('pro', { token: 'pro-mine', acct: 'A' }),
+    accounts: {
+      mine: creds('pro', { token: 'pro-mine', acct: 'A' }),
+      other: creds('pro', { token: 'pro-other', acct: 'B' }),
+    },
+    slot: 'mine',
+  });
+  const r = runSwap(home, ['other']);
+  check('uuid: 同一プランでも別アカウントなら --force なしで切り替える',
+    r.code === 0 && tokenOf(credPath(home)) === 'pro-other', r.out + r.err);
+  const back = runSwap(home, ['mine']);
+  check('uuid: 戻すのも --force なしで通る', back.code === 0 && tokenOf(credPath(home)) === 'pro-mine',
+    back.out + back.err);
+}
+
+// 退避側: 来歴が一致してプランも同じでも、別アカウントだと分かれば上書きを止める
+// (従来はこの組み合わせを「同じアカウントのトークン更新」とみなして通していた)。
+{
+  const home = sandbox('uuid-save-blocks-other-account', {
+    current: creds('pro', { token: 'pro-B', acct: 'B' }),
+    accounts: { pro: creds('pro', { token: 'pro-A', acct: 'A' }) },
+    slot: 'pro',
+  });
+  const r = runSwap(home, ['save']);
+  check('uuid: 来歴が一致していても別アカウントのスロットへは退避しない', r.code === 1, r.out + r.err);
+  check('uuid: 別のアカウントだと言い切る', /別のアカウントの認証情報が入っています/.test(r.err), r.err);
+  check('uuid: 退避先は変わらない', tokenOf(acctPath(home, 'pro')) === 'pro-A');
+}
+
+// 退避側: 来歴が無くても同じアカウントなら上書きを通す(旧内容は .replaced へ)。
+{
+  const home = sandbox('uuid-save-same-account-no-provenance', {
+    current: creds('team', { token: 'team-new', acct: 'A' }),
+    accounts: { team: creds('team', { token: 'team-old', acct: 'A' }) },
+  });
+  const r = runSwap(home, ['save', 'team']);
+  check('uuid: 来歴が無くても同じアカウントなら --force なしで更新できる',
+    r.code === 0 && tokenOf(acctPath(home, 'team')) === 'team-new', r.out + r.err);
+  check('uuid: 来歴なしの更新でも旧内容は .replaced に残る', replacedFiles(home, 'team').length === 1);
+}
+
+// 組織だけが違う(同じ人が個人と組織の両方に属する)。切り替えの単位としては別物。
+{
+  const home = sandbox('uuid-same-account-other-org', {
+    current: creds('pro', { token: 'pro-B', acct: 'A', org: 'personal' }),
+    accounts: { pro: creds('pro', { token: 'pro-A', acct: 'A', org: 'company' }) },
+    slot: 'pro',
+  });
+  const r = runSwap(home, ['save']);
+  check('uuid: organizationUuid が違えば別のアカウントとして上書きを止める', r.code === 1, r.out + r.err);
+}
+
+// 片側に uuid が無ければ従来の判定のまま(欠けを「別」と読むと、古い退避の復元が素通りする)。
+{
+  const home = sandbox('uuid-missing-one-side', {
+    current: creds('pro', { token: 'pro-mine', acct: 'A' }),
+    accounts: {
+      mine: creds('pro', { token: 'pro-mine', acct: 'A' }),
+      other: creds('pro', { token: 'pro-other' }),
+    },
+    slot: 'mine',
+  });
+  const r = runSwap(home, ['other']);
+  check('uuid: 片側に uuid が無ければ同一プランの復元は従来どおり --force を求める',
+    r.code === 1 && tokenOf(credPath(home)) === 'pro-mine', r.out + r.err);
+}
+
+// status: 来歴が別アカウントのスロットを指していても「現在のログインと内容が違います」は付けない
+// (付けると更新を促す案内が出て、打てば相手の退避を潰す)。
+{
+  const home = sandbox('uuid-status-no-outdated-mark', {
+    current: creds('pro', { token: 'pro-live', acct: 'B' }),
+    accounts: { team: creds('team', { token: 'team-old', acct: 'A' }) },
+    slot: 'team',
+  });
+  const r = runSwap(home, []);
+  check('uuid: status は別アカウントのスロットに古い印を付けない',
+    r.code === 0 && !/現在のログインと内容が違います/.test(r.out), r.out + r.err);
 }
 
 report();

@@ -129,8 +129,10 @@ function rawHasRecoverableToken(raw) {
   return RAW_TOKEN_RE.test(typeof raw === 'string' ? raw : String(raw));
 }
 
-// credentials に uuid やメールアドレスのような identity フィールドは存在しないため、
-// プラン種別を代用の識別子にする(2026-08 時点で実測済み)。
+// 2026-08 時点の credentials には uuid やメールアドレスのような identity フィールドが無かった
+// ため、プラン種別を代用の識別子にする(実測済み)。2026-12 以降は accountUuid /
+// organizationUuid が入るが、ガードの判定(どのプランのツリーか)はプラン種別のまま使う。
+// 退避・復元の同一性の判断で uuid を使うのは swap.js の accountIdentity。
 function subscriptionTypeOf(json) {
   const t = json?.claudeAiOauth?.subscriptionType;
   return typeof t === 'string' && t ? t : null;
