@@ -264,7 +264,9 @@ console.log(`  (${CASES} ケース, ${((Date.now() - startedAt) / 1000).toFixed(
     //              test は子プロセスを execFileSync の pipe で起動する = stdin が端末では
     //              ないので、操作列の warmup は必ず --yes 付きで走り、この経路自体を通らない
     //              (通らない呼び出しに故障を注入しても、現実には起きない状態を作るだけ)。
-    ['swap.js', new Set(['writeSync', 'readSync'])],
+    // statSync  … 退避した日の表示(savedAtNote)にだけ使う。例外は握って注記を省くだけで、
+    //              判断を変える経路が無い(故障を注入しても表示が 1 つ欠けるだけ)。
+    ['swap.js', new Set(['writeSync', 'readSync', 'statSync'])],
     // existsSync    … status の表示にだけ使うフォールバック。内部で例外を握りつぶす API なので、
     //                  throw を注入しても現実には起きない状態を作ることになる。
     // appendFileSync … 解除の履歴(unlock.log)への追記にだけ使う。呼び出し側が try/catch で
