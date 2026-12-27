@@ -111,6 +111,16 @@ check('opus-5.5 の単価とキャッシュ読み 0.05 倍',
   near(lib.cost('claude-opus-5-5', usage({ input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 1e6 })), 4 + 20 + 0.2));
 check('fable-5.1 のキャッシュ読みは 0.025 倍',
   near(lib.cost('claude-fable-5-1', usage({ cache_read_input_tokens: 1e6 })), 0.25));
+// 5.6 世代と Fable 5.2: 単価・キャッシュ読み・fast を料金表の額と突き合わせる
+const mixed = { input_tokens: 1e6, output_tokens: 1e6, cache_read_input_tokens: 1e6 };
+check('opus-5.6 の単価とキャッシュ読み 0.05 倍(標準と fast)',
+  near(lib.cost('claude-opus-5-6', usage(mixed)), 4 + 20 + 0.2)
+    && near(lib.cost('claude-opus-5-6', usage({ ...mixed, speed: 'fast' })), 8 + 40 + 0.4));
+check('sonnet-5.6 の単価とキャッシュ読み 0.05 倍',
+  near(lib.cost('claude-sonnet-5-6', usage(mixed)), 2 + 10 + 0.1));
+check('fable-5.2 の単価とキャッシュ読み 0.025 倍(標準と fast)',
+  near(lib.cost('claude-fable-5-2', usage(mixed)), 8 + 40 + 0.2)
+    && near(lib.cost('claude-fable-5-2', usage({ ...mixed, speed: 'fast' })), 16 + 80 + 0.4));
 // Haiku 5.5 は prompt が 10 万を超えると全体が高い単価になる(境界ちょうどは安い側)
 check('haiku-5.5 は prompt 10 万以下なら安い単価',
   near(lib.cost('claude-haiku-5-5', usage({ input_tokens: 100e3, output_tokens: 1e6 })), 0.01 + 0.5));
